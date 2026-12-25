@@ -61,6 +61,7 @@ func main() {
 		distFS = assets
 	}
 	srv := api.NewServer(st, distFS)
+	defer srv.Close()
 
 	if *webMode {
 		log.Printf("culina v%s serving %s on http://%s", appVersion, st.DataDir(), *addr)
@@ -69,6 +70,8 @@ func main() {
 		}
 		return
 	}
+
+	srv.StartLANIfEnabled()
 
 	app := application.New(application.Options{
 		Name:        "Culina",

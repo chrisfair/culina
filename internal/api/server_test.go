@@ -386,6 +386,55 @@ func TestAPIAllEndpoints(t *testing.T) {
 	if r := doReq(h, http.MethodPut, "/api/settings", []byte(`{"ai_provider":"agy","theme":"dark","text_scale":120}`)); r.Code != 200 {
 		t.Fatalf("settings put: %d", r.Code)
 	}
+
+	// LAN sharing endpoints & remote credential protection.
+	if r := doReq(h, http.MethodDelete, "/api/lan", nil); r.Code != 405 {
+		t.Fatalf("lan 405: %d", r.Code)
+	}
+	if r := doReq(h, http.MethodGet, "/api/lan", nil); r.Code != 200 {
+		t.Fatalf("lan get: %d", r.Code)
+	}
+	if r := doReq(h, http.MethodPost, "/api/lan", []byte("{bad")); r.Code != 400 {
+		t.Fatalf("lan bad json: %d", r.Code)
+	}
+	if r := doReq(h, http.MethodPost, "/api/lan", []byte(`{"enabled":true,"port":80}`)); r.Code != 400 {
+		t.Fatalf("lan invalid port: %d", r.Code)
+	}
+	if r := doReq(h, http.MethodPost, "/api/lan", []byte(`{"enabled":true,"port":18791}`)); r.Code != 200 {
+		t.Fatalf("lan start: %d %s", r.Code, r.Body.String())
+	}
+	if r := doReq(h, http.MethodPost, "/api/lan", []byte(`{"enabled":false,"port":18791}`)); r.Code != 200 {
+		t.Fatalf("lan stop: %d", r.Code)
+	}
+	srvObj := NewServer(st, spaFS)
+	_ = st.SaveSettings(models.AppSettings{GeminiAPIKey: "secret-key", AgyPath: fakeAgy, LANEnabled: false, LANPort: 8765})
+	srvObj.StartLANIfEnabled()
+	_ = st.SaveSettings(models.AppSettings{GeminiAPIKey: "secret-key", AgyPath: fakeAgy, LANEnabled: true, LANPort: 18792})
+	srvObj.StartLANIfEnabled()
+	defer srvObj.Close()
+
+	// Remote LAN GET masks GeminiAPIKey; remote PUT preserves AgyPath & GeminiAPIKey.
+	remGet := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
+	remGet.RemoteAddr = "192.168.1.50:54321"
+	remGetRec := httptest.NewRecorder()
+	srvObj.Handler().ServeHTTP(remGetRec, remGet)
+	if strings.Contains(remGetRec.Body.String(), "secret-key") {
+		t.Fatalf("remote LAN GET leaked GeminiAPIKey: %s", remGetRec.Body.String())
+	}
+	remPut := httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewReader([]byte(`{"ai_provider":"agy","gemini_api_key":"evil","agy_path":"/evil","lan_enabled":true,"lan_port":18794}`)))
+	remPut.RemoteAddr = "192.168.1.50:54321"
+	remPutRec := httptest.NewRecorder()
+	srvObj.Handler().ServeHTTP(remPutRec, remPut)
+	if saved, err := st.GetSettings(); err != nil || saved.GeminiAPIKey != "secret-key" || saved.AgyPath != fakeAgy {
+		t.Fatalf("remote LAN PUT overwrote local creds: %+v err=%v", saved, err)
+	}
+	// Disable via POST /api/lan with port 0 (falls back to saved cfg.LANPort).
+	if r := doReq(srvObj.Handler(), http.MethodPost, "/api/lan", []byte(`{"enabled":false,"port":0}`)); r.Code != 200 {
+		t.Fatalf("lan disable port 0: %d", r.Code)
+	}
+	if !isRemoteLANRequest(&http.Request{RemoteAddr: "192.168.1.20"}) || isRemoteLANRequest(&http.Request{RemoteAddr: "127.0.0.1:9999"}) || isRemoteLANRequest(&http.Request{RemoteAddr: "not-an-ip"}) || isRemoteLANRequest(nil) {
+		t.Fatalf("isRemoteLANRequest edge case failed")
+	}
 	if r := doReq(h, http.MethodPost, "/api/backup", nil); r.Code != 405 {
 		t.Fatalf("backup 405: %d", r.Code)
 	}
@@ -478,6 +527,7 @@ func TestAPIAllEndpoints(t *testing.T) {
 		{http.MethodPost, "/api/export-all", `{"format":"md"}`},
 		{http.MethodPost, "/api/import/text", `{"text":"1 egg fry"}`},
 		{http.MethodPost, "/api/import/url", `{"url":"http://127.0.0.1:1/nope"}`},
+		{http.MethodPost, "/api/lan", `{"enabled":true,"port":18793}`},
 	} {
 		r := doReq(h, tc.method, tc.path, []byte(tc.body))
 		if r.Code < 400 {

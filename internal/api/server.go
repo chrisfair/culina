@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,22 +14,64 @@ import (
 	"culina/internal/ai"
 	"culina/internal/exporter"
 	"culina/internal/importer"
+	"culina/internal/lanshare"
 	"culina/internal/models"
 	"culina/internal/scale"
 	"culina/internal/store"
 )
 
-// Server wires all REST endpoints, local image serving, and embedded SPA assets.
+// Server wires all REST endpoints, local image serving, optional LAN sharing, and embedded SPA assets.
 type Server struct {
 	store      *store.Store
 	frontendFS fs.FS
+	handler    http.Handler
+	lan        *lanshare.Manager
 }
 
 func NewServer(st *store.Store, frontendFS fs.FS) *Server {
-	return &Server{
+	s := &Server{
 		store:      st,
 		frontendFS: frontendFS,
 	}
+	s.handler = s.buildHandler()
+	s.lan = lanshare.New(s.handler)
+	return s
+}
+
+// StartLANIfEnabled starts the LAN listener when enabled in SQLite settings.
+func (s *Server) StartLANIfEnabled() {
+	cfg, err := s.store.GetSettings()
+	if err != nil || !cfg.LANEnabled {
+		return
+	}
+	st, err := s.lan.Start(cfg.LANPort)
+	if err != nil {
+		log.Printf("LAN sharing failed to start: %v", err)
+		return
+	}
+	log.Printf("LAN sharing active: %s", strings.Join(st.URLs, ", "))
+}
+
+// Close shuts down optional listeners.
+func (s *Server) Close() {
+	if s.lan != nil {
+		_ = s.lan.Stop()
+	}
+}
+
+func isRemoteLANRequest(r *http.Request) bool {
+	if r == nil || r.RemoteAddr == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil {
+		return false
+	}
+	return !ip.IsLoopback()
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -46,8 +90,13 @@ func decodeJSON(r *http.Request, dst any) error {
 }
 
 func (s *Server) Handler() http.Handler {
+	return s.handler
+}
+
+func (s *Server) buildHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/meta", s.handleMeta)
+	mux.HandleFunc("/api/lan", s.handleLAN)
 	mux.HandleFunc("/api/recipes", s.handleRecipes)
 	mux.HandleFunc("/api/recipes/random", s.handleRandomRecipe)
 	mux.HandleFunc("/api/recipes/", s.handleRecipeByID)
@@ -112,7 +161,57 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		Categories:     cats,
 		Tags:           tags,
 		Tools:          ai.CheckTools(cfg),
+		LAN:            s.lan.Status(),
 	})
+}
+
+func (s *Server) handleLAN(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, s.lan.Status())
+	case http.MethodPost:
+		var req struct {
+			Enabled bool `json:"enabled"`
+			Port    int  `json:"port"`
+		}
+		if err := decodeJSON(r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		cfg, err := s.store.GetSettings()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		port := req.Port
+		if port == 0 {
+			port = cfg.LANPort
+		}
+		var status models.LANStatus
+		if req.Enabled {
+			status, err = s.lan.Start(port)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			cfg.LANEnabled = true
+			cfg.LANPort = status.Port
+		} else {
+			_ = s.lan.Stop()
+			status = s.lan.Status()
+			cfg.LANEnabled = false
+			if port >= 1024 && port <= 65535 {
+				cfg.LANPort = port
+			}
+		}
+		if err := s.store.SaveSettings(cfg); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, status)
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
 }
 
 func (s *Server) handleRecipes(w http.ResponseWriter, r *http.Request) {
@@ -655,6 +754,9 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		if isRemoteLANRequest(r) {
+			cfg.GeminiAPIKey = ""
+		}
 		writeJSON(w, http.StatusOK, cfg)
 	case http.MethodPut:
 		var cfg models.AppSettings
@@ -662,11 +764,20 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
+		if existing, err := s.store.GetSettings(); err == nil && isRemoteLANRequest(r) {
+			cfg.AgyPath = existing.AgyPath
+			cfg.GeminiAPIKey = existing.GeminiAPIKey
+		}
 		if err := s.store.SaveSettings(cfg); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		saved, _ := s.store.GetSettings()
+		if saved.LANEnabled {
+			_, _ = s.lan.Start(saved.LANPort)
+		} else {
+			_ = s.lan.Stop()
+		}
 		writeJSON(w, http.StatusOK, saved)
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")

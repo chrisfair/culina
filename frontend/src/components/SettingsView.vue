@@ -7,14 +7,39 @@ const props = defineProps({
   meta: { type: Object, required: true },
 })
 
-const emit = defineEmits(['save', 'restored', 'notify'])
+const emit = defineEmits(['save', 'restored', 'lan-changed', 'notify'])
 
 const form = ref({ ...props.settings })
 const fileInput = ref(null)
+const lanBusy = ref(false)
+const lanPort = ref(props.settings.lan_port || 8765)
 
 watch(() => props.settings, (s) => {
   form.value = { ...s }
+  if (s.lan_port) lanPort.value = s.lan_port
 }, { deep: true })
+
+async function toggleLAN(enable) {
+  lanBusy.value = true
+  try {
+    const st = await api.setLANSharing(enable, Number(lanPort.value) || 8765)
+    emit('lan-changed')
+    emit('notify', st.running ? `LAN sharing active on port ${st.port}.` : 'LAN sharing stopped.')
+  } catch (e) {
+    emit('notify', e.message)
+  } finally {
+    lanBusy.value = false
+  }
+}
+
+async function copyLANUrl(url) {
+  try {
+    await navigator.clipboard?.writeText(url)
+    emit('notify', 'Copied LAN URL.')
+  } catch {
+    emit('notify', url)
+  }
+}
 
 function submit() {
   emit('save', { ...form.value })
@@ -113,6 +138,44 @@ async function exportAll(format) {
         <button type="submit" class="btn small">Save Settings</button>
       </div>
     </form>
+
+    <div class="card">
+      <div class="toolbar" style="margin-bottom:0.5rem;">
+        <h3 style="margin:0; font-family:var(--serif);">Local Network Sharing (LAN)</h3>
+        <span class="badge" :class="meta.lan?.running ? 'ok' : ''">
+          {{ meta.lan?.running ? `Active (port ${meta.lan.port})` : 'Off' }}
+        </span>
+      </div>
+      <p class="muted" style="margin:0 0 0.75rem; font-size:0.88rem;">
+        Open this address in a browser on another computer or phone on your home Wi-Fi while Culina is open. Off by default. If you run ufw, allow your LAN subnet on this port.
+      </p>
+      <div style="display:flex; flex-wrap:wrap; align-items:flex-end; gap:0.5rem; margin-bottom:0.65rem;">
+        <label class="field" style="width:130px;">
+          <span>Port</span>
+          <input v-model.number="lanPort" type="number" min="1024" max="65535" :disabled="lanBusy" />
+        </label>
+        <button
+          v-if="!meta.lan?.running"
+          type="button"
+          class="btn small"
+          :disabled="lanBusy"
+          @click="toggleLAN(true)"
+        >Start LAN Sharing</button>
+        <button
+          v-else
+          type="button"
+          class="btn secondary small"
+          :disabled="lanBusy"
+          @click="toggleLAN(false)"
+        >Stop LAN Sharing</button>
+      </div>
+      <div v-if="meta.lan?.running && meta.lan.urls?.length" style="display:flex; flex-direction:column; gap:0.4rem;">
+        <div v-for="u in meta.lan.urls" :key="u" class="kv-row" style="border-bottom:none; padding:0.2rem 0;">
+          <code>{{ u }}</code>
+          <button type="button" class="btn secondary small" @click="copyLANUrl(u)">Copy URL</button>
+        </div>
+      </div>
+    </div>
 
     <div class="card">
       <h3 style="margin:0 0 0.65rem; font-family:var(--serif);">Backup &amp; Export</h3>

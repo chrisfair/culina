@@ -60,6 +60,8 @@ describe('api client', () => {
     await api.clearChecked(1)
     await api.getSettings()
     await api.saveSettings({ theme: 'dark' })
+    await api.getLANStatus()
+    await api.setLANSharing(true, 8765)
     await api.restoreBackup({ recipes: [] })
     await api.exportAll('md')
   })

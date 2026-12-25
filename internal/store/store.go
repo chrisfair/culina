@@ -1040,6 +1040,8 @@ func DefaultSettings() models.AppSettings {
 		GeminiDirectVideo: true,
 		Theme:             "auto",
 		TextScale:         100,
+		LANEnabled:        false,
+		LANPort:           8765,
 	}
 }
 
@@ -1081,6 +1083,12 @@ func (s *Store) GetSettings() (models.AppSettings, error) {
 			if n, err := strconv.Atoi(v); err == nil && n >= 85 && n <= 200 {
 				cfg.TextScale = n
 			}
+		case "lan_enabled":
+			cfg.LANEnabled = v == "true" || v == "1"
+		case "lan_port":
+			if n, err := strconv.Atoi(v); err == nil && n >= 1024 && n <= 65535 {
+				cfg.LANPort = n
+			}
 		}
 	}
 	return cfg, nil
@@ -1100,6 +1108,9 @@ func (s *Store) SaveSettings(cfg models.AppSettings) error {
 	if cfg.TextScale < 85 || cfg.TextScale > 200 {
 		cfg.TextScale = 100
 	}
+	if cfg.LANPort < 1024 || cfg.LANPort > 65535 {
+		cfg.LANPort = 8765
+	}
 	pairs := map[string]string{
 		"ai_provider":         cfg.AIProvider,
 		"agy_path":            strings.TrimSpace(cfg.AgyPath),
@@ -1109,6 +1120,8 @@ func (s *Store) SaveSettings(cfg models.AppSettings) error {
 		"gemini_direct_video": strconv.FormatBool(cfg.GeminiDirectVideo),
 		"theme":               cfg.Theme,
 		"text_scale":          strconv.Itoa(cfg.TextScale),
+		"lan_enabled":         strconv.FormatBool(cfg.LANEnabled),
+		"lan_port":            strconv.Itoa(cfg.LANPort),
 	}
 	tx, err := s.db.Begin()
 	if err != nil {

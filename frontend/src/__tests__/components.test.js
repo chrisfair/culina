@@ -266,14 +266,22 @@ describe('Culina components', () => {
     expect(api.createShoppingList).toHaveBeenCalledWith('Costco')
   })
 
-  it('SettingsView saves config, restores backup, and runs batch export', async () => {
+  it('SettingsView saves config, toggles LAN sharing, restores backup, and runs batch export', async () => {
     vi.spyOn(api, 'restoreBackup').mockResolvedValue({ imported: 2 })
     vi.spyOn(api, 'exportAll').mockResolvedValue({ exported: 2, dir: '/tmp' })
+    vi.spyOn(api, 'setLANSharing')
+      .mockResolvedValueOnce({ running: true, port: 8765, urls: ['http://192.168.1.118:8765'] })
+      .mockRejectedValueOnce(new Error('port busy'))
+      .mockResolvedValueOnce({ running: false, port: 0, urls: [] })
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: vi.fn().mockResolvedValue() },
+      configurable: true,
+    })
 
     const w = mount(SettingsView, {
       props: {
-        settings: { ai_provider: 'agy', agy_model: '', agy_path: '', gemini_api_key: '', gemini_model: 'gemini-2.5-flash', gemini_direct_video: true },
-        meta: { data_dir: '/data', exports_dir: '/data/exports', tools: { agy: { found: true, version: '1.6.4' }, yt_dlp: { found: false, hint: 'install' } } },
+        settings: { ai_provider: 'agy', agy_model: '', agy_path: '', gemini_api_key: '', gemini_model: 'gemini-2.5-flash', gemini_direct_video: true, lan_enabled: false, lan_port: 8765 },
+        meta: { data_dir: '/data', exports_dir: '/data/exports', tools: { agy: { found: true, version: '1.6.4' }, yt_dlp: { found: false, hint: 'install' } }, lan: { running: false, port: 0, urls: [] } },
       },
     })
     await w.find('form').trigger('submit')
@@ -281,6 +289,23 @@ describe('Culina components', () => {
     await w.find('select').setValue('gemini_api')
     await flushPromises()
     expect(w.text()).toContain('Gemini API Key')
+
+    await w.findAll('button').find((b) => b.text() === 'Start LAN Sharing').trigger('click')
+    await flushPromises()
+    expect(api.setLANSharing).toHaveBeenCalledWith(true, 8765)
+    expect(w.emitted('lan-changed')).toBeTruthy()
+
+    await w.findAll('button').find((b) => b.text() === 'Start LAN Sharing').trigger('click')
+    await flushPromises()
+
+    await w.setProps({
+      meta: { data_dir: '/data', exports_dir: '/data/exports', tools: { agy: { found: true, version: '1.6.4' }, yt_dlp: { found: false, hint: 'install' } }, lan: { running: true, port: 8765, urls: ['http://192.168.1.118:8765'] } },
+    })
+    await flushPromises()
+    await w.findAll('button').find((b) => b.text() === 'Copy URL').trigger('click')
+    await flushPromises()
+    await w.findAll('button').find((b) => b.text() === 'Stop LAN Sharing').trigger('click')
+    await flushPromises()
 
     await w.findAll('button').find((b) => b.text() === 'Export All (.md)').trigger('click')
     await flushPromises()
@@ -365,6 +390,7 @@ describe('Culina components', () => {
       data_dir: '/data', exports_dir: '/data/exports', recipe_count: 1, unchecked_items: 2,
       categories: [{ name: 'Dinner', count: 1 }], tags: [{ name: 'garlic', count: 1 }],
       tools: { agy: { found: true, version: '1.6.4' }, yt_dlp: { found: true, version: '2026' } },
+      lan: { running: true, port: 8765, urls: ['http://192.168.1.118:8765'] },
     })
     vi.spyOn(api, 'listRecipes').mockResolvedValue([sampleRecipe])
     vi.spyOn(api, 'listShoppingLists').mockResolvedValue([{ id: 1, name: 'Groceries', unchecked_count: 2 }])

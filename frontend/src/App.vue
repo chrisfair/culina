@@ -15,8 +15,8 @@ const ZOOM_STEPS = [85, 90, 100, 110, 120, 135, 150, 175, 200]
 
 const view = ref('recipes') // recipes | detail | editor | planner | shopping | settings
 const recipes = ref([])
-const meta = ref({ data_dir: '', exports_dir: '', recipe_count: 0, unchecked_items: 0, categories: [], tags: [], tools: { agy: {}, yt_dlp: {} } })
-const settings = ref({ ai_provider: 'agy', agy_path: '', agy_model: '', gemini_api_key: '', gemini_model: 'gemini-2.5-flash', gemini_direct_video: true, theme: 'auto', text_scale: 100 })
+const meta = ref({ data_dir: '', exports_dir: '', recipe_count: 0, unchecked_items: 0, categories: [], tags: [], tools: { agy: {}, yt_dlp: {} }, lan: { running: false, port: 8765, urls: [] } })
+const settings = ref({ ai_provider: 'agy', agy_path: '', agy_model: '', gemini_api_key: '', gemini_model: 'gemini-2.5-flash', gemini_direct_video: true, theme: 'auto', text_scale: 100, lan_enabled: false, lan_port: 8765 })
 const shoppingLists = ref([])
 
 const searchQuery = ref('')
@@ -322,6 +322,14 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="topbar-actions">
+        <button
+          v-if="meta.lan?.running"
+          type="button"
+          class="badge ok"
+          style="cursor:pointer;"
+          title="LAN sharing is active. Click to manage."
+          @click="view = 'settings'; loadMeta()"
+        >LAN: On</button>
         <button class="btn secondary small" @click="importInitialTab = 'youtube'; showImport = true">Import URL / YouTube</button>
         <button class="btn small" @click="startNewRecipe">+ New Recipe</button>
         <div class="zoom-group" role="group" aria-label="Text size">
@@ -448,6 +456,7 @@ onBeforeUnmount(() => {
           :settings="settings"
           :meta="meta"
           @save="onSaveSettings"
+          @lan-changed="loadMeta(); api.getSettings().then(s => settings = s).catch(() => {})"
           @restored="refreshAll(); notify('Backup restored.')"
           @notify="notify"
         />

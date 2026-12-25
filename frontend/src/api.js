@@ -63,6 +63,9 @@ export const api = {
   clearChecked: (listId) => request(`/api/shopping-lists/${listId}/clear-checked`, { method: 'POST' }),
   getSettings: () => request('/api/settings'),
   saveSettings: (s) => request('/api/settings', { method: 'PUT', body: JSON.stringify(s) }),
+  getLANStatus: () => request('/api/lan'),
+  setLANSharing: (enabled, port) =>
+    request('/api/lan', { method: 'POST', body: JSON.stringify({ enabled, port: Number(port) || 8765 }) }),
   restoreBackup: (bundle) => request('/api/backup/restore', { method: 'POST', body: JSON.stringify(bundle) }),
   exportAll: (format) => request('/api/export-all', { method: 'POST', body: JSON.stringify({ format }) }),
 }

@@ -293,10 +293,15 @@ func TestMealPlansShoppingSettingsImagesBackup(t *testing.T) {
 	if err != nil || cfg.AIProvider != "agy" || cfg.GeminiModel != "gemini-2.5-flash" || cfg.Theme != "auto" || cfg.TextScale != 100 {
 		t.Fatalf("unexpected clamped settings: %+v err=%v", cfg, err)
 	}
-	_ = s.SaveSettings(models.AppSettings{AIProvider: "gemini_api", GeminiModel: "gemini-2.5-pro", Theme: "dark", TextScale: 150})
+	_ = s.SaveSettings(models.AppSettings{AIProvider: "gemini_api", GeminiModel: "gemini-2.5-pro", Theme: "dark", TextScale: 150, LANEnabled: true, LANPort: 9123})
 	cfg, _ = s.GetSettings()
-	if cfg.AIProvider != "gemini_api" || cfg.Theme != "dark" || cfg.TextScale != 150 {
+	if cfg.AIProvider != "gemini_api" || cfg.Theme != "dark" || cfg.TextScale != 150 || !cfg.LANEnabled || cfg.LANPort != 9123 {
 		t.Fatalf("unexpected saved settings: %+v", cfg)
+	}
+	_ = s.SaveSettings(models.AppSettings{LANPort: 80})
+	cfg, _ = s.GetSettings()
+	if cfg.LANPort != 8765 {
+		t.Fatalf("expected clamped LANPort 8765, got %d", cfg.LANPort)
 	}
 
 	// Images.

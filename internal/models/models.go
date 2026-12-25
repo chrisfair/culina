@@ -112,6 +112,16 @@ type AppSettings struct {
 	GeminiDirectVideo bool   `json:"gemini_direct_video"`
 	Theme             string `json:"theme"`      // "auto" | "dark" | "light"
 	TextScale         int    `json:"text_scale"` // 85..200
+	LANEnabled        bool   `json:"lan_enabled"`
+	LANPort           int    `json:"lan_port"`
+}
+
+// LANStatus reports the live state of optional local-network sharing.
+type LANStatus struct {
+	Running bool     `json:"running"`
+	Port    int      `json:"port"`
+	URLs    []string `json:"urls"`
+	Error   string   `json:"error,omitempty"`
 }
 
 // ToolInfo describes an external CLI dependency.
@@ -138,6 +148,7 @@ type MetaResponse struct {
 	Categories     []NamedCount `json:"categories"`
 	Tags           []NamedCount `json:"tags"`
 	Tools          ToolStatus   `json:"tools"`
+	LAN            LANStatus    `json:"lan"`
 }
 
 // ImportResult is returned by URL/YouTube/text importers.

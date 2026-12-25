@@ -15,6 +15,7 @@ All recipes, images, meal plans, and shopping lists live locally in `~/Documents
 - Web recipe URL importer (`schema.org/Recipe` JSON-LD, with AI fallback)
 - YouTube-to-recipe importer using `yt-dlp` and the Antigravity CLI (`agy`) by default, or an optional Gemini API key in Settings
 - Export to Markdown, Cooklang (`.cook`), and full JSON backup/restore
+- Optional in-app LAN sharing toggle under Settings so other devices on your home Wi-Fi can open Culina in a browser (off by default)
 
 ## Build and Run
 
