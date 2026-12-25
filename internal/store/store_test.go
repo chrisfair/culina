@@ -86,3 +86,56 @@ func TestStoreCRUDMealPlanShopping(t *testing.T) {
 		t.Fatalf("expected traversal rejection")
 	}
 }
+
+func TestFindRecipesByIngredients(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	_, err = s.CreateRecipe(models.Recipe{
+		Name: "Garlic Chicken Skillet",
+		Ingredients: []models.Ingredient{
+			{RawText: "1 lb chicken thighs", Item: "chicken thighs"},
+			{RawText: "3 cloves garlic", Item: "garlic"},
+			{RawText: "1 tbsp olive oil", Item: "olive oil"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateRecipe 1: %v", err)
+	}
+	_, err = s.CreateRecipe(models.Recipe{
+		Name: "Mushroom Chicken Pasta",
+		Ingredients: []models.Ingredient{
+			{RawText: "1 lb chicken breast", Item: "chicken breast"},
+			{RawText: "8 oz mushrooms", Item: "mushrooms"},
+			{RawText: "2 cloves garlic", Item: "garlic"},
+			{RawText: "8 oz pasta", Item: "pasta"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateRecipe 2: %v", err)
+	}
+
+	// Plural query term "chickens" should still match "chicken".
+	matches, err := s.FindRecipesByIngredients([]string{"chickens", "garlic"}, nil)
+	if err != nil {
+		t.Fatalf("FindRecipesByIngredients: %v", err)
+	}
+	if len(matches) != 2 {
+		t.Fatalf("expected 2 matches, got %d", len(matches))
+	}
+	if matches[0].Recipe.Name != "Garlic Chicken Skillet" || matches[0].MatchCount != 2 || len(matches[0].Missing) != 1 {
+		t.Fatalf("unexpected top match: %+v", matches[0])
+	}
+
+	// Excluding "mushrooms" removes the pasta recipe.
+	filtered, err := s.FindRecipesByIngredients([]string{"chicken", "garlic"}, []string{"mushrooms"})
+	if err != nil {
+		t.Fatalf("FindRecipesByIngredients(exclude): %v", err)
+	}
+	if len(filtered) != 1 || filtered[0].Recipe.Name != "Garlic Chicken Skillet" {
+		t.Fatalf("expected only Garlic Chicken Skillet, got %+v", filtered)
+	}
+}

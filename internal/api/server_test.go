@@ -76,4 +76,16 @@ func TestAPIRecipeShoppingMealPlanFlow(t *testing.T) {
 	if metaRec.Code != http.StatusOK {
 		t.Fatalf("meta failed: %d", metaRec.Code)
 	}
+
+	// Local ingredient search endpoint
+	searchBody, _ := json.Marshal(models.IngredientSearchRequest{Ingredients: []string{"broth"}})
+	searchRec := httptest.NewRecorder()
+	h.ServeHTTP(searchRec, httptest.NewRequest(http.MethodPost, "/api/search/local-ingredients", bytes.NewReader(searchBody)))
+	if searchRec.Code != http.StatusOK {
+		t.Fatalf("local-ingredients search failed: %d %s", searchRec.Code, searchRec.Body.String())
+	}
+	var matches []models.LocalIngredientMatch
+	if err := json.Unmarshal(searchRec.Body.Bytes(), &matches); err != nil || len(matches) != 1 || matches[0].Recipe.Name != "Simple Soup" {
+		t.Fatalf("unexpected local ingredient matches: %+v err=%v", matches, err)
+	}
 }

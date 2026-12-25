@@ -35,6 +35,10 @@ export const api = {
   },
   importURL: (url) => request('/api/import/url', { method: 'POST', body: JSON.stringify({ url }) }),
   importText: (text) => request('/api/import/text', { method: 'POST', body: JSON.stringify({ text }) }),
+  searchLocalByIngredients: (payload) =>
+    request('/api/search/local-ingredients', { method: 'POST', body: JSON.stringify(payload) }),
+  searchWebByIngredients: (payload) =>
+    request('/api/search/web-ingredients', { method: 'POST', body: JSON.stringify(payload) }),
   listMealPlans: (start, end) => request(`/api/meal-plans?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`),
   addMealPlan: (entry) => request('/api/meal-plans', { method: 'POST', body: JSON.stringify(entry) }),
   deleteMealPlan: (id) => request(`/api/meal-plans/${id}`, { method: 'DELETE' }),

@@ -9,6 +9,7 @@ import ImportModal from './components/ImportModal.vue'
 import MealPlanner from './components/MealPlanner.vue'
 import ShoppingList from './components/ShoppingList.vue'
 import SettingsView from './components/SettingsView.vue'
+import IngredientSearch from './components/IngredientSearch.vue'
 
 const ZOOM_STEPS = [85, 90, 100, 110, 120, 135, 150, 175, 200]
 
@@ -339,6 +340,9 @@ onBeforeUnmount(() => {
             <span>Recipes</span>
             <span class="nav-count">{{ meta.recipe_count }}</span>
           </button>
+          <button class="nav-item" :class="{ active: view === 'ingredients' }" @click="view = 'ingredients'">
+            <span>Find by Ingredients</span>
+          </button>
           <button class="nav-item" :class="{ active: view === 'planner' }" @click="view = 'planner'">
             <span>Meal Planner</span>
           </button>
@@ -421,6 +425,14 @@ onBeforeUnmount(() => {
           :shopping-lists="shoppingLists"
           @open-recipe="openRecipe"
           @sent-to-shopping="refreshAll(); notify('Week ingredients sent to shopping list.')"
+          @notify="notify"
+        />
+
+        <IngredientSearch
+          v-else-if="view === 'ingredients'"
+          :provider-label="settings.ai_provider === 'gemini_api' ? `Gemini API (${settings.gemini_model})` : 'Antigravity CLI (agy)'"
+          @open-recipe="openRecipe"
+          @imported="onImported"
           @notify="notify"
         />
 

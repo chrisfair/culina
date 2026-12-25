@@ -1217,3 +1217,139 @@ func (s *Store) ImportBackup(b models.BackupBundle) (int, error) {
 	}
 	return imported, nil
 }
+
+func normalizeIngTerm(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if len(s) > 3 && strings.HasSuffix(s, "s") && !strings.HasSuffix(s, "ss") {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+func ingredientMatchesTerm(ing models.Ingredient, rawTerm, normTerm string) bool {
+	item := strings.ToLower(ing.Item)
+	raw := strings.ToLower(ing.RawText)
+	if strings.Contains(item, rawTerm) || strings.Contains(raw, rawTerm) {
+		return true
+	}
+	return normTerm != rawTerm && (strings.Contains(item, normTerm) || strings.Contains(raw, normTerm))
+}
+
+// FindRecipesByIngredients ranks saved recipes by how many on-hand ingredients they use.
+func (s *Store) FindRecipesByIngredients(ingredients []string, exclude []string) ([]models.LocalIngredientMatch, error) {
+	type termPair struct {
+		display string
+		raw     string
+		norm    string
+	}
+	seen := map[string]bool{}
+	var terms []termPair
+	for _, raw := range ingredients {
+		d := strings.TrimSpace(raw)
+		if d == "" {
+			continue
+		}
+		l := strings.ToLower(d)
+		n := normalizeIngTerm(l)
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
+		terms = append(terms, termPair{display: d, raw: l, norm: n})
+	}
+	if len(terms) == 0 {
+		return []models.LocalIngredientMatch{}, nil
+	}
+
+	var exTerms []termPair
+	for _, raw := range exclude {
+		d := strings.TrimSpace(raw)
+		if d == "" {
+			continue
+		}
+		l := strings.ToLower(d)
+		exTerms = append(exTerms, termPair{display: d, raw: l, norm: normalizeIngTerm(l)})
+	}
+
+	recipes, err := s.ListRecipes(models.RecipeFilter{})
+	if err != nil {
+		return nil, err
+	}
+
+	var matches []models.LocalIngredientMatch
+	for _, r := range recipes {
+		excluded := false
+		for _, ex := range exTerms {
+			for _, ing := range r.Ingredients {
+				if ingredientMatchesTerm(ing, ex.raw, ex.norm) {
+					excluded = true
+					break
+				}
+			}
+			if excluded {
+				break
+			}
+		}
+		if excluded {
+			continue
+		}
+
+		var matched []string
+		matchedIngIdx := map[int]bool{}
+		for _, tp := range terms {
+			hit := false
+			for idx, ing := range r.Ingredients {
+				if ingredientMatchesTerm(ing, tp.raw, tp.norm) {
+					hit = true
+					matchedIngIdx[idx] = true
+				}
+			}
+			if hit {
+				matched = append(matched, tp.display)
+			}
+		}
+		if len(matched) == 0 {
+			continue
+		}
+
+		var missing []string
+		for idx, ing := range r.Ingredients {
+			if matchedIngIdx[idx] {
+				continue
+			}
+			label := strings.TrimSpace(ing.Item)
+			if label == "" {
+				label = strings.TrimSpace(ing.RawText)
+			}
+			if label != "" {
+				missing = append(missing, label)
+			}
+		}
+		if missing == nil {
+			missing = []string{}
+		}
+
+		matches = append(matches, models.LocalIngredientMatch{
+			Recipe:           r,
+			Matched:          matched,
+			Missing:          missing,
+			MatchCount:       len(matched),
+			TotalIngredients: len(r.Ingredients),
+			Score:            float64(len(matched)) / float64(len(terms)),
+		})
+	}
+
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].MatchCount != matches[j].MatchCount {
+			return matches[i].MatchCount > matches[j].MatchCount
+		}
+		if len(matches[i].Missing) != len(matches[j].Missing) {
+			return len(matches[i].Missing) < len(matches[j].Missing)
+		}
+		return strings.ToLower(matches[i].Recipe.Name) < strings.ToLower(matches[j].Recipe.Name)
+	})
+	if matches == nil {
+		matches = []models.LocalIngredientMatch{}
+	}
+	return matches, nil
+}

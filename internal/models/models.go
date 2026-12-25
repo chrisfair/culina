@@ -157,3 +157,41 @@ type BackupBundle struct {
 	ShoppingItems []ShoppingItem  `json:"shopping_items"`
 	Settings      AppSettings     `json:"settings"`
 }
+
+// IngredientSearchRequest carries on-hand ingredients and filters for local/web search.
+type IngredientSearchRequest struct {
+	Ingredients    []string `json:"ingredients"`
+	Style          string   `json:"style,omitempty"`
+	Exclude        string   `json:"exclude,omitempty"`
+	StrictPantry   bool     `json:"strict_pantry,omitempty"`
+	IncludeYouTube bool     `json:"include_youtube"`
+	Limit          int      `json:"limit,omitempty"`
+}
+
+// LocalIngredientMatch ranks a stored recipe against on-hand ingredients.
+type LocalIngredientMatch struct {
+	Recipe           Recipe   `json:"recipe"`
+	Matched          []string `json:"matched"`
+	Missing          []string `json:"missing"`
+	MatchCount       int      `json:"match_count"`
+	TotalIngredients int      `json:"total_ingredients"`
+	Score            float64  `json:"score"`
+}
+
+// WebRecipeResult represents one recipe found on the internet.
+type WebRecipeResult struct {
+	Title              string   `json:"title"`
+	URL                string   `json:"url"`
+	SourceName         string   `json:"source_name"`
+	IsYouTube          bool     `json:"is_youtube"`
+	Summary            string   `json:"summary"`
+	EstimatedTime      string   `json:"estimated_time,omitempty"`
+	MatchedIngredients []string `json:"matched_ingredients"`
+	ExtraIngredients   []string `json:"extra_ingredients"`
+}
+
+// WebSearchResponse wraps web search hits with the AI provider used.
+type WebSearchResponse struct {
+	Results  []WebRecipeResult `json:"results"`
+	Provider string            `json:"provider"`
+}

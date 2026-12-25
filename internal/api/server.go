@@ -53,6 +53,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/recipes/", s.handleRecipeByID)
 	mux.HandleFunc("/api/import/url", s.handleImportURL)
 	mux.HandleFunc("/api/import/text", s.handleImportText)
+	mux.HandleFunc("/api/search/local-ingredients", s.handleSearchLocalIngredients)
+	mux.HandleFunc("/api/search/web-ingredients", s.handleSearchWebIngredients)
 	mux.HandleFunc("/api/meal-plans", s.handleMealPlans)
 	mux.HandleFunc("/api/meal-plans/to-shopping-list", s.handleMealPlansToShopping)
 	mux.HandleFunc("/api/meal-plans/", s.handleMealPlanByID)
@@ -357,6 +359,49 @@ func (s *Server) handleImportText(w http.ResponseWriter, r *http.Request) {
 		Recipe:   rec,
 		Provider: provider,
 	})
+}
+
+func (s *Server) handleSearchLocalIngredients(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req models.IngredientSearchRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	var excludes []string
+	for _, part := range strings.Split(req.Exclude, ",") {
+		if t := strings.TrimSpace(part); t != "" {
+			excludes = append(excludes, t)
+		}
+	}
+	matches, err := s.store.FindRecipesByIngredients(req.Ingredients, excludes)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, matches)
+}
+
+func (s *Server) handleSearchWebIngredients(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req models.IngredientSearchRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	cfg, _ := s.store.GetSettings()
+	res, err := ai.SearchWebByIngredients(r.Context(), cfg, req)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleMealPlans(w http.ResponseWriter, r *http.Request) {

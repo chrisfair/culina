@@ -31,3 +31,49 @@ func TestParseAgyOutputAuthError(t *testing.T) {
 		t.Fatalf("expected auth error")
 	}
 }
+
+func TestParseAndSanitizeWebSearch(t *testing.T) {
+	envelope := []byte(`{
+		"status": "SUCCESS",
+		"response": "",
+		"structured_output": {
+			"results": [
+				{
+					"title": "Bad Scheme",
+					"url": "javascript:alert(1)",
+					"summary": "Should be filtered out."
+				},
+				{
+					"title": "Lemon Garlic Chicken",
+					"url": "https://www.youtube.com/watch?v=abc123",
+					"summary": "One-pan skillet meal.",
+					"matched_ingredients": ["chicken", "garlic"]
+				},
+				{
+					"title": "Duplicate Lemon Garlic Chicken",
+					"url": "https://www.youtube.com/watch?v=abc123",
+					"summary": "Duplicate URL should be removed."
+				},
+				{
+					"title": "Simple Rice Bowl",
+					"url": "https://example.com/rice-bowl",
+					"summary": "Quick weeknight bowl."
+				}
+			]
+		}
+	}`)
+	raw, err := parseAgyWebSearchOutput(envelope)
+	if err != nil {
+		t.Fatalf("parseAgyWebSearchOutput: %v", err)
+	}
+	got := sanitizeWebResults(raw, 6)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 sanitized results, got %d: %+v", len(got), got)
+	}
+	if !got[0].IsYouTube || got[0].SourceName != "youtube.com" {
+		t.Fatalf("expected YouTube detection on result 0, got %+v", got[0])
+	}
+	if got[1].IsYouTube || got[1].SourceName != "example.com" {
+		t.Fatalf("expected example.com on result 1, got %+v", got[1])
+	}
+}

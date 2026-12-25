@@ -7,6 +7,7 @@ All recipes, images, meal plans, and shopping lists live locally in `~/Documents
 ## Features
 
 - Recipe library with search, categories, tags, favorites, ratings, cook history, and random picker
+- Find by Ingredients: instant match against your local book plus live internet search (via `agy` or Gemini API with Google Search grounding) and one-click import
 - Serving scaler (`1/2x`, `1x`, `2x`, `3x`, or custom) with fraction formatting
 - Interactive cook mode with step timers and audio chime
 - Weekly meal planner that sends ingredients to the shopping list
