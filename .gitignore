@@ -5,4 +5,8 @@ frontend/dist/
 *.db-wal
 *.db-shm
 *.log
+*.pkg.tar*
+*.tar.gz
+pkg/
+src/
 .DS_Store
