@@ -7,8 +7,8 @@ frontend/dist/
 *.log
 *.pkg.tar*
 *.tar.gz
-pkg/
-src/
-coverage/
-coverage.out
+/pkg/
+/src/
+/coverage/
+/coverage.out
 .DS_Store

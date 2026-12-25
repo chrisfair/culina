@@ -19,10 +19,22 @@ All recipes, images, meal plans, and shopping lists live locally in `~/Documents
 ## Build and Run
 
 ```bash
-make test
+make help
+make check
+make coverage
 make build
-./culina
+make run
 ```
+
+Other targets:
+
+- `make test` run Go `-race` tests and Vitest frontend tests
+- `make web` run as a local HTTP server on `127.0.0.1:8765`
+- `make install-desktop` install binary, icon, and `.desktop` launcher into `~/.local`
+- `make pkg` / `make pacman-install` build or install the Arch package locally
+- `make aur` verify checksums via `makepkg` and push to AUR
+- `make release VERSION=X.Y.Z` run coverage gate, bump version, tag, verify `makepkg`, push to AUR, and publish a GitHub release
+- `make deploy [VERSION=X.Y.Z]` runs `release` when `VERSION` is set, otherwise `aur`
 
 Optional flags:
 
