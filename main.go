@@ -16,7 +16,7 @@ import (
 	"culina/internal/store"
 )
 
-const appVersion = "0.3.0"
+const appVersion = "0.3.1"
 
 //go:embed all:frontend/dist
 var assets embed.FS

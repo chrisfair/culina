@@ -1,6 +1,6 @@
 # Maintainer: Christopher Patrick Fair <christopherpatrickfair@gmail.com>
 pkgname=culina
-pkgver=0.3.0
+pkgver=0.3.1
 pkgrel=1
 pkgdesc="Native offline desktop recipe manager, meal planner, and YouTube/web recipe importer"
 arch=('x86_64' 'aarch64')
