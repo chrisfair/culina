@@ -66,10 +66,9 @@ echo "==> Verifying with makepkg and pushing to AUR..."
 if command -v gh >/dev/null 2>&1; then
     PKG_FILE=$(find /tmp/aur-culina -maxdepth 1 -name "culina-${NEW_VER}-*.pkg.tar*" -print -quit || true)
     echo "==> Publishing GitHub release v${NEW_VER}..."
+    gh release view "v${NEW_VER}" >/dev/null 2>&1 || gh release create "v${NEW_VER}" --title "culina v${NEW_VER}" --generate-notes || true
     if [ -n "${PKG_FILE}" ]; then
-        gh release create "v${NEW_VER}" "${PKG_FILE}" --title "culina v${NEW_VER}" --generate-notes
-    else
-        gh release create "v${NEW_VER}" --title "culina v${NEW_VER}" --generate-notes
+        gh release upload "v${NEW_VER}" "${PKG_FILE}" --clobber
     fi
 fi
 

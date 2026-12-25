@@ -17,6 +17,12 @@ All recipes, images, meal plans, and shopping lists live locally in `~/Documents
 - Export to Markdown, Cooklang (`.cook`), and full JSON backup/restore
 - Optional in-app LAN sharing toggle under Settings so other devices on your home Wi-Fi can open Culina in a browser (off by default)
 
+## Install
+
+- **Arch Linux (AUR):** `yay -S culina` or `paru -S culina` (or download `culina-*-x86_64.pkg.tar.xz` from GitHub Releases)
+- **macOS (Apple Silicon & Intel):** download `Culina-*-macOS-universal.dmg` from GitHub Releases, drag `Culina.app` into Applications. Because the app is ad-hoc signed rather than notarized with Apple, right-click it and choose **Open** the first time (or run `xattr -cr /Applications/Culina.app`).
+- **Windows (x64 & ARM64):** download `Culina-*-windows-amd64-setup.exe` (standard Intel/AMD PCs) or `Culina-*-windows-arm64-setup.exe` (Snapdragon/ARM PCs) from GitHub Releases. Portable `.zip` builds are also attached. Windows 11 and current Windows 10 include the Edge WebView2 Runtime needed to render the window.
+
 ## Build and Run
 
 ```bash

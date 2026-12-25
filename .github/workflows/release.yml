@@ -1,0 +1,150 @@
+name: Release Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and attach (e.g. v0.3.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build Vue 3 frontend
+        run: cd frontend && npm ci --no-audit --no-fund && npm run build
+
+      - name: Build macOS Universal binary (arm64 + amd64)
+        run: |
+          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags "desktop,production" -ldflags="-s -w" -o culina-arm64 .
+          CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -tags "desktop,production" -ldflags="-s -w" -o culina-amd64 .
+          lipo -create -output culina-universal culina-arm64 culina-amd64
+          lipo -info culina-universal
+
+      - name: Build iconset and app bundle DMG
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          mkdir -p Culina.iconset
+          for size in 16 32 128 256 512; do
+            sips -z $size $size assets/culina.png --out "Culina.iconset/icon_${size}x${size}.png" >/dev/null
+            dbl=$((size * 2))
+            sips -z $dbl $dbl assets/culina.png --out "Culina.iconset/icon_${size}x${size}@2x.png" >/dev/null
+          done
+          iconutil -c icns Culina.iconset -o Culina.icns
+
+          mkdir -p Culina.app/Contents/MacOS Culina.app/Contents/Resources
+          cp culina-universal Culina.app/Contents/MacOS/Culina
+          chmod +x Culina.app/Contents/MacOS/Culina
+          cp Culina.icns Culina.app/Contents/Resources/Culina.icns
+          sed "s/__VERSION__/${VER}/g" packaging/macos/Info.plist > Culina.app/Contents/Info.plist
+          codesign --force --deep --sign - Culina.app
+
+          mkdir -p dmg-stage
+          cp -R Culina.app dmg-stage/Culina.app
+          ln -s /Applications dmg-stage/Applications
+          DMG="Culina-${TAG}-macOS-universal.dmg"
+          hdiutil create -volname "Culina" -srcfolder dmg-stage -ov -format UDZO "$DMG"
+          echo "DMG=${DMG}" >> "$GITHUB_ENV"
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+
+      - name: Upload macOS DMG to GitHub Release
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "culina $TAG" --generate-notes || true
+          gh release upload "$TAG" "$DMG" --clobber
+
+  windows:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build Vue 3 frontend
+        run: cd frontend && npm ci --no-audit --no-fund && npm run build
+
+      - name: Build Windows x64 and ARM64 binaries, installers, and ZIPs
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+
+          $nsis = (Get-Command makensis -ErrorAction SilentlyContinue)?.Source
+          if (-not $nsis) {
+            $fallback = "C:\Program Files (x86)\NSIS\makensis.exe"
+            if (Test-Path $fallback) { $nsis = $fallback }
+          }
+          if (-not $nsis) {
+            choco install nsis -y --no-progress | Out-Null
+            $nsis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          }
+
+          foreach ($arch in @("amd64", "arm64")) {
+            $env:GOARCH = $arch
+            $bin = "culina-$arch.exe"
+            go build -tags "desktop,production" -ldflags="-s -w -H=windowsgui" -o $bin .
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $setup = "Culina-$tag-windows-$arch-setup.exe"
+            $binPath = (Resolve-Path $bin).Path
+            $outPath = Join-Path (Get-Location).Path $setup
+            & $nsis "/DVERSION=$ver" "/DARCH=$arch" "/DBINARY=$binPath" "/DOUTFILE=$outPath" "packaging\windows\culina.nsi"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $zipDir = "zip-$arch"
+            New-Item -ItemType Directory -Force -Path $zipDir | Out-Null
+            Copy-Item $bin (Join-Path $zipDir "culina.exe")
+            Copy-Item "assets\culina.ico" (Join-Path $zipDir "culina.ico")
+            Copy-Item "README.md" (Join-Path $zipDir "README.md")
+            $zip = "Culina-$tag-windows-$arch.zip"
+            Compress-Archive -Path "$zipDir\*" -DestinationPath $zip -Force
+          }
+          "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Upload Windows installers and ZIPs to GitHub Release
+        shell: pwsh
+        run: |
+          $tag = $env:TAG
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "culina $tag" --generate-notes
+          }
+          gh release upload $tag `
+            "Culina-$tag-windows-amd64-setup.exe" `
+            "Culina-$tag-windows-arm64-setup.exe" `
+            "Culina-$tag-windows-amd64.zip" `
+            "Culina-$tag-windows-arm64.zip" `
+            --clobber

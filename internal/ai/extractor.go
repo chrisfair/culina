@@ -177,8 +177,15 @@ func ResolveAgyPath(configured string) (string, bool) {
 	if p, err := exec.LookPath("agy"); err == nil {
 		return p, true
 	}
+	var cands []string
 	if home, err := os.UserHomeDir(); err == nil {
-		cand := filepath.Join(home, ".local", "bin", "agy")
+		cands = append(cands,
+			filepath.Join(home, ".local", "bin", "agy"),
+			filepath.Join(home, ".local", "bin", "agy.exe"),
+		)
+	}
+	cands = append(cands, "/opt/homebrew/bin/agy", "/usr/local/bin/agy")
+	for _, cand := range cands {
 		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
 			return cand, true
 		}
@@ -190,6 +197,11 @@ func ResolveAgyPath(configured string) (string, bool) {
 func ResolveYtDlpPath() (string, bool) {
 	if p, err := exec.LookPath("yt-dlp"); err == nil {
 		return p, true
+	}
+	for _, cand := range []string{"/opt/homebrew/bin/yt-dlp", "/usr/local/bin/yt-dlp"} {
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand, true
+		}
 	}
 	return "", false
 }

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"runtime"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
@@ -21,6 +22,9 @@ const appVersion = "0.3.0"
 var assets embed.FS
 
 func init() {
+	if runtime.GOOS != "linux" {
+		return
+	}
 	// Keep GPU acceleration and Wayland backend clean under Hyprland/NVIDIA.
 	_ = os.Unsetenv("LIBGL_ALWAYS_SOFTWARE")
 	if os.Getenv("WAYLAND_DISPLAY") != "" {
@@ -81,6 +85,9 @@ func main() {
 		},
 		Linux: application.LinuxOptions{
 			ProgramName: "culina",
+		},
+		Mac: application.MacOptions{
+			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 	})
 

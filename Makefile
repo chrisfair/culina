@@ -7,7 +7,7 @@ ICONDIR := $(LOCAL_PREFIX)/share/icons/hicolor/scalable/apps
 DESKTOPDIR := $(LOCAL_PREFIX)/share/applications
 ADDR ?= 127.0.0.1:8765
 
-.PHONY: help all frontend build test coverage check run web install install-desktop pkg pacman pacman-install aur release deploy clean
+.PHONY: help all frontend build test coverage check run web windows install install-desktop pkg pacman pacman-install aur release deploy clean
 
 all: build
 
@@ -19,6 +19,7 @@ help:
 	@echo "  make check                 Run coverage gate and full build"
 	@echo "  make run                   Build and launch the desktop app"
 	@echo "  make web                   Build and serve on http://$(ADDR)"
+	@echo "  make windows               Cross-compile Windows x64 and ARM64 portable ZIPs"
 	@echo "  make install-desktop       Build and install into ~/.local"
 	@echo "  make install               Install into \$$(DESTDIR)\$$(PREFIX)"
 	@echo "  make pkg / pacman          Build Arch package with makepkg"
@@ -48,6 +49,19 @@ run: build
 
 web: build
 	./$(APP_NAME) --web --addr $(ADDR)
+
+windows: frontend
+	mkdir -p dist
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags "desktop,production" -ldflags="-s -w -H=windowsgui" -o dist/culina-amd64.exe .
+	CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -tags "desktop,production" -ldflags="-s -w -H=windowsgui" -o dist/culina-arm64.exe .
+	rm -rf dist/stage-amd64 dist/stage-arm64
+	mkdir -p dist/stage-amd64 dist/stage-arm64
+	cp dist/culina-amd64.exe dist/stage-amd64/culina.exe && cp assets/culina.ico README.md dist/stage-amd64/
+	cp dist/culina-arm64.exe dist/stage-arm64/culina.exe && cp assets/culina.ico README.md dist/stage-arm64/
+	(cd dist/stage-amd64 && zip -q -r ../Culina-windows-amd64.zip .)
+	(cd dist/stage-arm64 && zip -q -r ../Culina-windows-arm64.zip .)
+	rm -rf dist/stage-amd64 dist/stage-arm64 dist/culina-amd64.exe dist/culina-arm64.exe
+	@ls -lh dist/*.zip
 
 install:
 	install -Dm755 $(APP_NAME) "$(DESTDIR)$(PREFIX)/bin/$(APP_NAME)"
@@ -86,4 +100,4 @@ deploy:
 
 clean:
 	rm -f $(APP_NAME) *.pkg.tar* *.tar.gz
-	rm -rf frontend/dist pkg src coverage coverage.out
+	rm -rf frontend/dist pkg src dist coverage coverage.out
