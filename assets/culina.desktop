@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Culina
+Comment=Local Recipe Book & Meal Planner
+Exec=culina
+Icon=culina
+Terminal=false
+Categories=Utility;Office;
+StartupWMClass=culina
