@@ -12,7 +12,7 @@ optdepends=(
 )
 makedepends=('go' 'nodejs' 'npm' 'pkgconf')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/chrisfair/$pkgname/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('0ed5fd59a03990c64404517ebf41ea9532cf973f83779e675e380638395d17b7')
 
 build() {
   cd "${srcdir}/${pkgname}-${pkgver}"
