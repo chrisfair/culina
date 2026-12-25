@@ -338,7 +338,7 @@ var aisleKeywords = []struct {
 	}},
 	{"Spices & Oils", []string{
 		"olive oil", "vegetable oil", "canola oil", "sesame oil", "avocado oil", "coconut oil",
-		"vinegar", "salt", "black pepper", "peppercorn", "paprika", "cumin", "coriander",
+		"vinegar", "salt", "black pepper", "white pepper", "peppercorn", "paprika", "cumin", "coriander",
 		"cinnamon", "nutmeg", "cloves", "cardamom", "turmeric", "oregano", "cayenne",
 		"chili powder", "curry powder", "bay leaf", "bay leaves", "vanilla", "soy sauce",
 		"fish sauce", "worcestershire", "hot sauce", "sriracha", "mustard", "mayonnaise",

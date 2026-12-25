@@ -211,7 +211,7 @@ func callGeminiWebSearch(ctx context.Context, cfg models.AppSettings, prompt str
 		return nil, err
 	}
 
-	endpoint := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, cfg.GeminiAPIKey)
+	endpoint := fmt.Sprintf("%s/%s:generateContent?key=%s", geminiEndpointBase, model, cfg.GeminiAPIKey)
 	runCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(runCtx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))

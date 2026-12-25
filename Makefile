@@ -6,7 +6,7 @@ BINDIR := $(LOCAL_PREFIX)/bin
 ICONDIR := $(LOCAL_PREFIX)/share/icons/hicolor/scalable/apps
 DESKTOPDIR := $(LOCAL_PREFIX)/share/applications
 
-.PHONY: all frontend build test run install install-desktop aur clean
+.PHONY: all frontend build test coverage run install install-desktop aur clean
 
 all: build
 
@@ -18,6 +18,10 @@ build: frontend
 
 test:
 	go test -tags "gtk3,desktop,webkit2_41" -v -race ./...
+	cd frontend && npm run test
+
+coverage:
+	bash ./scripts/run-coverage.sh
 
 run: build
 	./$(APP_NAME)

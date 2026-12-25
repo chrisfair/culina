@@ -9,4 +9,6 @@ frontend/dist/
 *.tar.gz
 pkg/
 src/
+coverage/
+coverage.out
 .DS_Store

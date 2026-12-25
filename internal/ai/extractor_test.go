@@ -1,34 +1,313 @@
 package ai
 
-import "testing"
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
 
-func TestParseAgyOutputStructured(t *testing.T) {
+	"culina/internal/models"
+)
+
+func writeFakeScript(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatalf("writeFakeScript: %v", err)
+	}
+	return p
+}
+
+func TestResolveAndCheckTools(t *testing.T) {
+	dir := t.TempDir()
+	fakeAgy := writeFakeScript(t, dir, "agy", `if [ "$1" = "--version" ]; then echo "9.9.9"; exit 0; fi`)
+	fakeYt := writeFakeScript(t, dir, "yt-dlp", `if [ "$1" = "--version" ]; then echo "2026.01.01"; exit 0; fi`)
+	t.Setenv("PATH", dir)
+	t.Setenv("HOME", dir)
+
+	st := CheckTools(models.AppSettings{AgyPath: fakeAgy})
+	if !st.Agy.Found || st.Agy.Version != "9.9.9" || !st.YtDlp.Found || st.YtDlp.Version != "2026.01.01" {
+		t.Fatalf("unexpected tool status: %+v", st)
+	}
+	_ = fakeYt
+
+	// Missing tools branch.
+	empty := t.TempDir()
+	t.Setenv("PATH", empty)
+	t.Setenv("HOME", empty)
+	st2 := CheckTools(models.AppSettings{})
+	if st2.Agy.Found || st2.YtDlp.Found || st2.Agy.Hint == "" || st2.YtDlp.Hint == "" {
+		t.Fatalf("expected missing tool hints, got %+v", st2)
+	}
+
+	// HOME/.local/bin/agy fallback.
+	localBin := filepath.Join(empty, ".local", "bin")
+	_ = os.MkdirAll(localBin, 0o755)
+	_ = writeFakeScript(t, localBin, "agy", `exit 1`)
+	if p, ok := ResolveAgyPath(""); !ok || p != filepath.Join(localBin, "agy") {
+		t.Fatalf("expected ~/.local/bin/agy fallback, got %q %v", p, ok)
+	}
+	if v := runVersion(filepath.Join(localBin, "agy")); v != "" {
+		t.Fatalf("expected empty version on nonzero exit, got %q", v)
+	}
+}
+
+func TestParseAgyOutputAndRecipeJSON(t *testing.T) {
 	envelope := []byte(`{
 		"status": "SUCCESS",
 		"response": "{}",
 		"structured_output": {
 			"name": "Simple Toast",
-			"servings": 2,
-			"ingredients": [{"raw_text": "2 slices sourdough bread", "item": "sourdough bread", "quantity": 2, "unit": "slices"}],
-			"steps": [{"instruction": "Toast for 3 minutes."}]
+			"servings": 0,
+			"ingredients": [
+				{"raw_text": "   ", "item": ""},
+				{"raw_text": "2 slices sourdough bread", "item": "", "quantity": 2, "unit": "slices"},
+				{"raw_text": "1 tbsp butter", "item": "butter"}
+			],
+			"steps": [
+				{"instruction": "   "},
+				{"instruction": "Toast for 3 minutes."}
+			]
 		}
 	}`)
 	r, err := parseAgyOutput(envelope)
 	if err != nil {
 		t.Fatalf("parseAgyOutput: %v", err)
 	}
-	if r.Name != "Simple Toast" || r.Servings != 2 || len(r.Ingredients) != 1 || r.Ingredients[0].Unit != "slice" {
+	if r.Name != "Simple Toast" || r.Servings != 4 || r.ServingsUnit != "servings" || len(r.Ingredients) != 2 || r.Ingredients[0].Unit != "slice" {
 		t.Fatalf("unexpected recipe: %+v", r)
 	}
 	if r.Steps[0].TimerMinutes != 3 {
 		t.Fatalf("expected timer 3, got %d", r.Steps[0].TimerMinutes)
 	}
+
+	// Response fallback when structured_output is null.
+	fallback := []byte(`{"status":"SUCCESS","response":"Here:\n{\"name\":\"Soup\",\"ingredients\":[],\"steps\":[]}"}`)
+	if r, err := parseAgyOutput(fallback); err != nil || r.Name != "Soup" {
+		t.Fatalf("fallback parse failed: %+v err=%v", r, err)
+	}
+	if _, err := parseAgyOutput(nil); err == nil {
+		t.Fatalf("expected empty output error")
+	}
+	if _, err := parseAgyOutput([]byte("not-json")); err == nil {
+		t.Fatalf("expected invalid envelope error")
+	}
+	if _, err := parseAgyOutput([]byte(`{"status":"FAILED","error":"authentication required"}`)); err == nil {
+		t.Fatalf("expected auth error")
+	}
+	if _, err := parseAgyOutput([]byte(`{"status":"FAILED"}`)); err == nil {
+		t.Fatalf("expected generic status error")
+	}
+	if _, err := parseRecipeJSON(`{"name":""}`); err == nil {
+		t.Fatalf("expected missing title error")
+	}
+	if _, err := parseRecipeJSON(`not json`); err == nil {
+		t.Fatalf("expected parse error")
+	}
 }
 
-func TestParseAgyOutputAuthError(t *testing.T) {
-	envelope := []byte(`{"status":"FAILED","error":"authentication required"}`)
-	if _, err := parseAgyOutput(envelope); err == nil {
+func TestExtractFromTextAndYouTube(t *testing.T) {
+	ctx := context.Background()
+	if _, _, err := ExtractFromText(ctx, models.AppSettings{}, "src", "  "); err == nil {
+		t.Fatalf("expected empty text error")
+	}
+
+	dir := t.TempDir()
+	okAgy := writeFakeScript(t, dir, "agy", `printf '{"status":"SUCCESS","structured_output":{"name":"Fake Dish","servings":2,"ingredients":[{"raw_text":"1 egg","item":"egg"}],"steps":[{"instruction":"Cook."}]}}'`)
+	authAgy := writeFakeScript(t, dir, "agy-auth", `echo "please sign in" >&2; exit 1`)
+	failAgy := writeFakeScript(t, dir, "agy-fail", `exit 1`)
+
+	bigText := strings.Repeat("a", 37000)
+	r, prov, err := ExtractFromText(ctx, models.AppSettings{AgyPath: okAgy, AgyModel: "flash"}, "test", bigText)
+	if err != nil || r.Name != "Fake Dish" || !strings.Contains(prov, "agy") {
+		t.Fatalf("ExtractFromText agy: %+v %q err=%v", r, prov, err)
+	}
+	if _, _, err := ExtractFromText(ctx, models.AppSettings{AgyPath: authAgy}, "test", "eggs"); err == nil {
+		t.Fatalf("expected auth error from failing agy")
+	}
+	if _, _, err := ExtractFromText(ctx, models.AppSettings{AgyPath: failAgy}, "test", "eggs"); err == nil {
+		t.Fatalf("expected generic error from failing agy")
+	}
+
+	// YouTube via agy with long description/transcript.
+	r, prov, err = ExtractFromYouTube(ctx, models.AppSettings{AgyPath: okAgy}, "https://youtu.be/abc", "Title", "Chan", strings.Repeat("d", 9000), "00:00 Intro", strings.Repeat("t", 27000))
+	if err != nil || r.Name != "Fake Dish" || !strings.Contains(prov, "agy") {
+		t.Fatalf("ExtractFromYouTube agy: %+v %q err=%v", r, prov, err)
+	}
+
+	// Missing agy.
+	empty := t.TempDir()
+	t.Setenv("PATH", empty)
+	t.Setenv("HOME", empty)
+	if _, _, err := ExtractFromText(ctx, models.AppSettings{}, "test", "eggs"); err == nil {
+		t.Fatalf("expected missing agy error")
+	}
+
+	// Gemini API via httptest.
+	origBase := geminiEndpointBase
+	defer func() { geminiEndpointBase = origBase }()
+
+	calls := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		calls++
+		switch req.Header.Get("X-Mode") {
+		default:
+		}
+		if calls == 2 {
+			// Simulate direct video failure to exercise fallback to transcript.
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("video failed"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"name\":\"Gemini Dish\",\"ingredients\":[{\"raw_text\":\"1 egg\",\"item\":\"egg\"}],\"steps\":[{\"instruction\":\"Fry.\"}]}"}]}}]}`))
+	}))
+	defer ts.Close()
+	geminiEndpointBase = ts.URL
+
+	gCfg := models.AppSettings{AIProvider: "gemini_api", GeminiAPIKey: "fake", GeminiModel: "", GeminiDirectVideo: true}
+	r, prov, err = ExtractFromText(ctx, gCfg, "src", "1 egg fry")
+	if err != nil || r.Name != "Gemini Dish" || !strings.Contains(prov, "Gemini API") {
+		t.Fatalf("ExtractFromText gemini: %+v %q err=%v", r, prov, err)
+	}
+	// Call 2 fails direct video, call 3 succeeds on transcript fallback.
+	r, prov, err = ExtractFromYouTube(ctx, gCfg, "https://youtu.be/abc", "T", "C", "D", "", "Tr")
+	if err != nil || r.Name != "Gemini Dish" || !strings.Contains(prov, "transcript") {
+		t.Fatalf("ExtractFromYouTube gemini fallback: %+v %q err=%v", r, prov, err)
+	}
+	// Call 4 succeeds direct video.
+	r, prov, err = ExtractFromYouTube(ctx, gCfg, "https://youtu.be/abc", "T", "C", "D", "", "Tr")
+	if err != nil || r.Name != "Gemini Dish" || !strings.Contains(prov, "direct video") {
+		t.Fatalf("ExtractFromYouTube gemini direct: %+v %q err=%v", r, prov, err)
+	}
+
+	// Gemini error cases.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("boom"))
+	}))
+	defer errSrv.Close()
+	geminiEndpointBase = errSrv.URL
+	if _, _, err := ExtractFromText(ctx, gCfg, "src", "egg"); err == nil {
+		t.Fatalf("expected HTTP 500 error")
+	}
+
+	emptySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"candidates":[]}`))
+	}))
+	defer emptySrv.Close()
+	geminiEndpointBase = emptySrv.URL
+	if _, _, err := ExtractFromText(ctx, gCfg, "src", "egg"); err == nil {
+		t.Fatalf("expected empty candidates error")
+	}
+
+	badJSONSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{not-json`))
+	}))
+	defer badJSONSrv.Close()
+	geminiEndpointBase = badJSONSrv.URL
+	if _, _, err := ExtractFromText(ctx, gCfg, "src", "egg"); err == nil {
+		t.Fatalf("expected invalid Gemini response error")
+	}
+}
+
+func TestSearchWebByIngredients(t *testing.T) {
+	ctx := context.Background()
+	if _, err := SearchWebByIngredients(ctx, models.AppSettings{}, models.IngredientSearchRequest{}); err == nil {
+		t.Fatalf("expected empty ingredients error")
+	}
+
+	dir := t.TempDir()
+	okAgy := writeFakeScript(t, dir, "agy", `printf '{"status":"SUCCESS","structured_output":{"results":[{"title":"Skillet Chicken","url":"https://example.com/chicken","summary":"Simple dinner."}]}}'`)
+	authAgy := writeFakeScript(t, dir, "agy-auth", `echo "auth required" >&2; exit 1`)
+	failAgy := writeFakeScript(t, dir, "agy-fail", `exit 1`)
+
+	res, err := SearchWebByIngredients(ctx, models.AppSettings{AgyPath: okAgy, AgyModel: "flash"}, models.IngredientSearchRequest{
+		Ingredients:    []string{"chicken", "garlic"},
+		Style:          "Dinner",
+		Exclude:        "nuts",
+		StrictPantry:   true,
+		IncludeYouTube: true,
+		Limit:          99,
+	})
+	if err != nil || len(res.Results) != 1 || res.Results[0].Title != "Skillet Chicken" {
+		t.Fatalf("SearchWebByIngredients agy: %+v err=%v", res, err)
+	}
+	if _, err := SearchWebByIngredients(ctx, models.AppSettings{AgyPath: authAgy}, models.IngredientSearchRequest{Ingredients: []string{"egg"}}); err == nil {
 		t.Fatalf("expected auth error")
+	}
+	if _, err := SearchWebByIngredients(ctx, models.AppSettings{AgyPath: failAgy}, models.IngredientSearchRequest{Ingredients: []string{"egg"}}); err == nil {
+		t.Fatalf("expected fail error")
+	}
+
+	// Missing agy.
+	empty := t.TempDir()
+	t.Setenv("PATH", empty)
+	t.Setenv("HOME", empty)
+	if _, err := SearchWebByIngredients(ctx, models.AppSettings{}, models.IngredientSearchRequest{Ingredients: []string{"egg"}}); err == nil {
+		t.Fatalf("expected missing agy error")
+	}
+
+	// parseAgyWebSearchOutput edge cases.
+	if _, err := parseAgyWebSearchOutput(nil); err == nil {
+		t.Fatalf("expected empty error")
+	}
+	if _, err := parseAgyWebSearchOutput([]byte("bad")); err == nil {
+		t.Fatalf("expected invalid json error")
+	}
+	if _, err := parseAgyWebSearchOutput([]byte(`{"status":"FAILED"}`)); err == nil {
+		t.Fatalf("expected failed status error")
+	}
+	if r, err := parseAgyWebSearchOutput([]byte(`{"status":"SUCCESS","response":"{\"results\":[{\"title\":\"Fallback\",\"url\":\"https://example.com/f\",\"summary\":\"ok\"}]}"}`)); err != nil || len(r) != 1 {
+		t.Fatalf("expected fallback web search parse, got %+v err=%v", r, err)
+	}
+	if _, err := parseWebSearchJSON("nope"); err == nil {
+		t.Fatalf("expected parseWebSearchJSON error")
+	}
+
+	// Gemini API google_search.
+	origBase := geminiEndpointBase
+	defer func() { geminiEndpointBase = origBase }()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"results\":[{\"title\":\"Web Chicken\",\"url\":\"https://example.com/web\",\"summary\":\"Good meal.\"}]}"}]}}]}`))
+	}))
+	defer ts.Close()
+	geminiEndpointBase = ts.URL
+
+	res, err = SearchWebByIngredients(ctx, models.AppSettings{AIProvider: "gemini_api", GeminiAPIKey: "fake"}, models.IngredientSearchRequest{
+		Ingredients:    []string{"chicken"},
+		IncludeYouTube: false,
+	})
+	if err != nil || len(res.Results) != 1 || !strings.Contains(res.Provider, "Google Search") {
+		t.Fatalf("gemini web search: %+v err=%v", res, err)
+	}
+
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer errSrv.Close()
+	geminiEndpointBase = errSrv.URL
+	if _, err := SearchWebByIngredients(ctx, models.AppSettings{AIProvider: "gemini_api", GeminiAPIKey: "fake"}, models.IngredientSearchRequest{Ingredients: []string{"egg"}}); err == nil {
+		t.Fatalf("expected gemini search HTTP error")
+	}
+	emptySearchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"candidates":[]}`))
+	}))
+	defer emptySearchSrv.Close()
+	geminiEndpointBase = emptySearchSrv.URL
+	if _, err := SearchWebByIngredients(ctx, models.AppSettings{AIProvider: "gemini_api", GeminiAPIKey: "fake"}, models.IngredientSearchRequest{Ingredients: []string{"egg"}}); err == nil {
+		t.Fatalf("expected gemini search empty candidates error")
+	}
+	badSearchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{not-json`))
+	}))
+	defer badSearchSrv.Close()
+	geminiEndpointBase = badSearchSrv.URL
+	if _, err := SearchWebByIngredients(ctx, models.AppSettings{AIProvider: "gemini_api", GeminiAPIKey: "fake"}, models.IngredientSearchRequest{Ingredients: []string{"egg"}}); err == nil {
+		t.Fatalf("expected gemini search invalid JSON error")
 	}
 }
 
@@ -38,27 +317,11 @@ func TestParseAndSanitizeWebSearch(t *testing.T) {
 		"response": "",
 		"structured_output": {
 			"results": [
-				{
-					"title": "Bad Scheme",
-					"url": "javascript:alert(1)",
-					"summary": "Should be filtered out."
-				},
-				{
-					"title": "Lemon Garlic Chicken",
-					"url": "https://www.youtube.com/watch?v=abc123",
-					"summary": "One-pan skillet meal.",
-					"matched_ingredients": ["chicken", "garlic"]
-				},
-				{
-					"title": "Duplicate Lemon Garlic Chicken",
-					"url": "https://www.youtube.com/watch?v=abc123",
-					"summary": "Duplicate URL should be removed."
-				},
-				{
-					"title": "Simple Rice Bowl",
-					"url": "https://example.com/rice-bowl",
-					"summary": "Quick weeknight bowl."
-				}
+				{"title": "", "url": "https://example.com/empty", "summary": "skip"},
+				{"title": "Bad Scheme", "url": "javascript:alert(1)", "summary": "Should be filtered out."},
+				{"title": "Lemon Garlic Chicken", "url": "https://www.youtube.com/watch?v=abc123", "summary": "One-pan skillet meal.", "matched_ingredients": ["chicken", "garlic"]},
+				{"title": "Duplicate Lemon Garlic Chicken", "url": "https://www.youtube.com/watch?v=abc123", "summary": "Duplicate URL should be removed."},
+				{"title": "Simple Rice Bowl", "url": "https://example.com/rice-bowl", "summary": "Quick weeknight bowl."}
 			]
 		}
 	}`)
@@ -66,7 +329,11 @@ func TestParseAndSanitizeWebSearch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseAgyWebSearchOutput: %v", err)
 	}
-	got := sanitizeWebResults(raw, 6)
+	got := sanitizeWebResults(raw, 1)
+	if len(got) != 1 {
+		t.Fatalf("expected limit 1, got %d", len(got))
+	}
+	got = sanitizeWebResults(raw, 6)
 	if len(got) != 2 {
 		t.Fatalf("expected 2 sanitized results, got %d: %+v", len(got), got)
 	}

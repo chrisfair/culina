@@ -2,7 +2,74 @@ package scale
 
 import "testing"
 
+func TestNormalizeUnicodeFractions(t *testing.T) {
+	if got := NormalizeUnicodeFractions("1½cups flour"); got != "1 1/2 cups flour" {
+		t.Fatalf("got %q", got)
+	}
+	if got := NormalizeUnicodeFractions("¾ tsp salt"); got != "3/4 tsp salt" {
+		t.Fatalf("got %q", got)
+	}
+	if got := NormalizeUnicodeFractions("2  tbsp   oil"); got != "2 tbsp oil" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestParseNumber(t *testing.T) {
+	if v, ok := ParseNumber("1 1/2"); !ok || v != 1.5 {
+		t.Fatalf("1 1/2: got %v %v", v, ok)
+	}
+	if v, ok := ParseNumber("3/4"); !ok || v != 0.75 {
+		t.Fatalf("3/4: got %v %v", v, ok)
+	}
+	if v, ok := ParseNumber("2.25"); !ok || v != 2.25 {
+		t.Fatalf("2.25: got %v %v", v, ok)
+	}
+	if _, ok := ParseNumber(""); ok {
+		t.Fatalf("expected false for empty")
+	}
+	if _, ok := ParseNumber("1/0"); ok {
+		t.Fatalf("expected false for div by zero")
+	}
+	if _, ok := ParseNumber("abc"); ok {
+		t.Fatalf("expected false for invalid")
+	}
+	if _, ok := ParseNumber("a/b"); ok {
+		t.Fatalf("expected false for non-numeric fraction")
+	}
+	if _, ok := ParseNumber("/2"); ok {
+		t.Fatalf("expected false for leading slash")
+	}
+}
+
+func TestNormalizeUnit(t *testing.T) {
+	cases := map[string]string{
+		"":            "",
+		"  ":          "",
+		"tbsp.":       "tbsp",
+		"Tablespoons": "tbsp",
+		"tsps":        "tsp",
+		"cups":        "cup",
+		"Ounces":      "oz",
+		"widget":      "widget",
+	}
+	for in, want := range cases {
+		if got := NormalizeUnit(in); got != want {
+			t.Fatalf("NormalizeUnit(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestParseIngredient(t *testing.T) {
+	if got := ParseIngredient("   "); got.RawText != "" || got.Item != "" {
+		t.Fatalf("expected empty ingredient, got %+v", got)
+	}
+	if got := ParseIngredient("2-3 cups"); got.Item != "cups" || got.Note != "2–3" {
+		t.Fatalf("unexpected no-trailing-item parse: %+v", got)
+	}
+	if got := ParseIngredient("- 1 lb beef"); got.Unit != "lb" || got.Item != "beef" {
+		t.Fatalf("unexpected bullet parse: %+v", got)
+	}
+
 	tests := []struct {
 		raw  string
 		qty  float64
@@ -44,11 +111,16 @@ func TestParseIngredient(t *testing.T) {
 
 func TestFormatQuantity(t *testing.T) {
 	cases := map[float64]string{
+		0:     "",
+		-1:    "",
+		0.01:  "0",
+		0.125: "1/8",
 		0.25:  "1/4",
 		0.333: "1/3",
 		0.5:   "1/2",
 		0.667: "2/3",
 		0.75:  "3/4",
+		0.98:  "1",
 		1.5:   "1 1/2",
 		2.0:   "2",
 		1.2:   "1.2",
@@ -61,17 +133,26 @@ func TestFormatQuantity(t *testing.T) {
 }
 
 func TestClassifyAisle(t *testing.T) {
-	if got := ClassifyAisle("yellow onion"); got != "Produce" {
-		t.Fatalf("got %q", got)
+	cases := map[string]string{
+		"":                             "Other",
+		"yellow onion":                 "Produce",
+		"freshly ground black pepper":  "Spices & Oils",
+		"white pepper":                 "Spices & Oils",
+		"red pepper flakes":            "Spices & Oils",
+		"bell pepper":                  "Produce",
+		"whole milk":                   "Dairy & Eggs",
+		"chicken breast":               "Meat & Seafood",
+		"sourdough bread":              "Bakery",
+		"frozen peas":                  "Frozen",
+		"olive oil":                    "Spices & Oils",
+		"all-purpose flour":            "Pantry",
+		"red wine":                     "Beverages",
+		"unclassified mystery powder":  "Other",
 	}
-	if got := ClassifyAisle("freshly ground black pepper"); got != "Spices & Oils" {
-		t.Fatalf("got %q", got)
-	}
-	if got := ClassifyAisle("whole milk"); got != "Dairy & Eggs" {
-		t.Fatalf("got %q", got)
-	}
-	if got := ClassifyAisle("chicken breast"); got != "Meat & Seafood" {
-		t.Fatalf("got %q", got)
+	for in, want := range cases {
+		if got := ClassifyAisle(in); got != want {
+			t.Fatalf("ClassifyAisle(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
