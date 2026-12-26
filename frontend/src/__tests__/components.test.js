@@ -198,6 +198,32 @@ describe('Culina components', () => {
 
     await w.find('button.btn.secondary.small').trigger('click')
     expect(w.emitted('close')).toBeTruthy()
+
+    // In-flight spinner, elapsed timer, and cancel abort handling
+    let rejectPending
+    vi.spyOn(api, 'importURL').mockImplementationOnce((url, signal) => new Promise((_, reject) => {
+      rejectPending = reject
+      signal.addEventListener('abort', () => {
+        const err = new Error('aborted')
+        err.name = 'AbortError'
+        reject(err)
+      })
+    }))
+    await w.findAll('button.chip')[0].trigger('click') // YouTube
+    await w.find('input[type="url"]').setValue('https://youtu.be/slow')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    expect(w.find('.spinner').exists()).toBe(true)
+    expect(w.find('.progress-bar').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(w.text()).toContain('Extracting (3s)...')
+    expect(w.text()).toContain('3s')
+    await w.find('button.btn.secondary:not(.small)').trigger('click') // Cancel while busy
+    await flushPromises()
+    expect(w.find('.spinner').exists()).toBe(false)
+    expect(w.text()).not.toContain('aborted')
+    expect(rejectPending).toBeTruthy()
+    w.unmount()
   })
 
   it('MealPlanner loads week, adds/removes meals, and sends to shopping', async () => {
@@ -379,6 +405,58 @@ describe('Culina components', () => {
     await w.findAll('button').find((b) => b.text() === 'Search Internet').trigger('click')
     await flushPromises()
     expect(w.text()).toContain('search down')
+
+    // Pending search throbber, phase progression, elapsed counter, and cancel
+    vi.spyOn(api, 'searchWebByIngredients').mockImplementationOnce((payload, signal) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => {
+        const err = new Error('aborted')
+        err.name = 'AbortError'
+        reject(err)
+      })
+    }))
+    await w.findAll('button').find((b) => b.text() === 'Search Internet').trigger('click')
+    await flushPromises()
+    expect(w.find('.spinner').exists()).toBe(true)
+    expect(w.find('.progress-bar').exists()).toBe(true)
+    expect(w.text()).toContain('Searching the web with agy...')
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(w.text()).toContain('Checking recipe sources and matching your ingredients...')
+    expect(w.text()).toContain('6s elapsed')
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(w.text()).toContain('Formatting recipe options, almost ready...')
+    expect(w.text()).toContain('16s elapsed')
+    await w.findAll('button').find((b) => b.text() === 'Cancel').trigger('click')
+    await flushPromises()
+    expect(w.emitted('notify').at(-1)).toEqual(['Web search cancelled.'])
+    expect(w.find('.spinner').exists()).toBe(false)
+
+    // In-flight import timer on result card
+    let resolveImport
+    vi.spyOn(api, 'searchWebByIngredients').mockResolvedValueOnce({
+      provider: 'agy',
+      results: [
+        {
+          title: 'Slow Chicken',
+          url: 'https://example.com/slow',
+          source_name: 'example.com',
+          is_youtube: false,
+          summary: 'Slow.',
+          matched_ingredients: ['eggs'],
+          extra_ingredients: [],
+        },
+      ],
+    })
+    vi.spyOn(api, 'importURL').mockImplementationOnce(() => new Promise((resolve) => {
+      resolveImport = resolve
+    }))
+    await w.findAll('button').find((b) => b.text() === 'Search Internet').trigger('click')
+    await flushPromises()
+    await w.findAll('button').find((b) => b.text() === 'Import into Culina').trigger('click')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(w.text()).toContain('Importing (2s)...')
+    resolveImport({ recipe: sampleRecipe, provider: 'agy' })
+    await flushPromises()
+    w.unmount()
   })
 
   it('App orchestrates navigation, zoom, theme, recipes, timers, and settings', async () => {

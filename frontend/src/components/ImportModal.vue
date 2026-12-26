@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import { api } from '../api.js'
 
 const props = defineProps({
@@ -15,25 +15,63 @@ const textInput = ref('')
 const busy = ref(false)
 const statusText = ref('')
 const errorText = ref('')
+const elapsed = ref(0)
+
+let timer = null
+let abortCtrl = null
+
+function clearTimer() {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+}
+
+function cancelOrClose() {
+  if (busy.value && abortCtrl) {
+    abortCtrl.abort()
+    return
+  }
+  emit('close')
+}
+
+onBeforeUnmount(() => {
+  clearTimer()
+  if (abortCtrl) {
+    abortCtrl.abort()
+  }
+})
 
 async function runImport() {
   errorText.value = ''
   busy.value = true
+  elapsed.value = 0
+  clearTimer()
+  timer = setInterval(() => {
+    elapsed.value += 1
+  }, 1000)
+  abortCtrl = new AbortController()
   try {
     let res
     if (tab.value === 'text') {
       statusText.value = `Extracting recipe with ${props.providerLabel}...`
-      res = await api.importText(textInput.value)
+      res = await api.importText(textInput.value, abortCtrl.signal)
     } else {
       statusText.value = tab.value === 'youtube'
         ? `Pulling metadata and captions with yt-dlp, then extracting via ${props.providerLabel}...`
         : 'Fetching recipe page...'
-      res = await api.importURL(urlInput.value.trim())
+      res = await api.importURL(urlInput.value.trim(), abortCtrl.signal)
     }
     emit('imported', res)
   } catch (e) {
-    errorText.value = e.message
+    if (e && e.name === 'AbortError') {
+      errorText.value = ''
+    } else {
+      errorText.value = e.message
+    }
   } finally {
+    clearTimer()
+    abortCtrl = null
     busy.value = false
     statusText.value = ''
   }
@@ -76,13 +114,25 @@ async function runImport() {
           <textarea v-model="textInput" rows="8" required :disabled="busy" placeholder="Paste recipe text here..."></textarea>
         </template>
 
-        <div v-if="statusText" class="badge warn" style="padding:0.45rem 0.7rem; border-radius:8px;">{{ statusText }}</div>
+        <div v-if="busy" class="card loading-panel" style="padding:0.85rem 1rem;" role="status" aria-live="polite">
+          <div class="loading-header">
+            <div class="loading-title">
+              <span class="spinner sm" aria-hidden="true"></span>
+              <span>{{ statusText }}</span>
+            </div>
+            <span class="badge warn" style="font-variant-numeric:tabular-nums;">{{ elapsed }}s</span>
+          </div>
+          <div class="progress-bar" aria-hidden="true">
+            <div class="progress-bar-indeterminate"></div>
+          </div>
+        </div>
         <div v-if="errorText" style="color:var(--red); font-size:0.88rem; white-space:pre-line;">{{ errorText }}</div>
 
         <div style="display:flex; justify-content:flex-end; gap:0.5rem;">
-          <button type="button" class="btn secondary" :disabled="busy" @click="emit('close')">Cancel</button>
+          <button type="button" class="btn secondary" @click="cancelOrClose">Cancel</button>
           <button type="submit" class="btn" :disabled="busy">
-            {{ busy ? 'Extracting...' : 'Extract Recipe' }}
+            <span v-if="busy" class="spinner sm" aria-hidden="true"></span>
+            <span>{{ busy ? `Extracting (${elapsed}s)...` : 'Extract Recipe' }}</span>
           </button>
         </div>
       </form>

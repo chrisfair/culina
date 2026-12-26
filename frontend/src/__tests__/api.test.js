@@ -41,10 +41,14 @@ describe('api client', () => {
     const uploadCall = globalThis.fetch.mock.calls[globalThis.fetch.mock.calls.length - 1]
     expect(uploadCall[1].headers).toBeUndefined()
 
-    await api.importURL('https://example.com')
-    await api.importText('1 egg')
+    const ctrl = new AbortController()
+    await api.importURL('https://example.com', ctrl.signal)
+    expect(globalThis.fetch.mock.calls.at(-1)[1].signal).toBe(ctrl.signal)
+    await api.importText('1 egg', ctrl.signal)
+    expect(globalThis.fetch.mock.calls.at(-1)[1].signal).toBe(ctrl.signal)
     await api.searchLocalByIngredients({ ingredients: ['egg'] })
-    await api.searchWebByIngredients({ ingredients: ['egg'] })
+    await api.searchWebByIngredients({ ingredients: ['egg'] }, ctrl.signal)
+    expect(globalThis.fetch.mock.calls.at(-1)[1].signal).toBe(ctrl.signal)
     await api.listMealPlans('2026-12-01', '2026-12-07')
     await api.addMealPlan({ date: '2026-12-01', slot: 'dinner' })
     await api.deleteMealPlan(5)

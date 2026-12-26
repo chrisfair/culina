@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { api } from '../api.js'
 
 const props = defineProps({
@@ -22,6 +22,50 @@ const webSearched = ref(false)
 const searchingWeb = ref(false)
 const webError = ref('')
 const importingUrl = ref('')
+const searchElapsed = ref(0)
+const importElapsed = ref(0)
+
+let searchTimer = null
+let importTimer = null
+let searchAbort = null
+
+const searchPhase = computed(() => {
+  if (searchElapsed.value < 6) {
+    return `Searching the web with ${props.providerLabel}...`
+  }
+  if (searchElapsed.value < 15) {
+    return 'Checking recipe sources and matching your ingredients...'
+  }
+  return 'Formatting recipe options, almost ready...'
+})
+
+function clearSearchTimer() {
+  if (searchTimer) {
+    clearInterval(searchTimer)
+    searchTimer = null
+  }
+}
+
+function clearImportTimer() {
+  if (importTimer) {
+    clearInterval(importTimer)
+    importTimer = null
+  }
+}
+
+function cancelWebSearch() {
+  if (searchAbort) {
+    searchAbort.abort()
+  }
+}
+
+onBeforeUnmount(() => {
+  clearSearchTimer()
+  clearImportTimer()
+  if (searchAbort) {
+    searchAbort.abort()
+  }
+})
 
 function addFromInput() {
   const parts = entryText.value
@@ -84,27 +128,46 @@ async function searchInternet() {
   webError.value = ''
   searchingWeb.value = true
   webSearched.value = true
+  searchElapsed.value = 0
+  clearSearchTimer()
+  searchTimer = setInterval(() => {
+    searchElapsed.value += 1
+  }, 1000)
+  searchAbort = new AbortController()
   try {
     await refreshLocal()
-    const res = await api.searchWebByIngredients(buildPayload())
+    const res = await api.searchWebByIngredients(buildPayload(), searchAbort.signal)
     webResults.value = res.results || []
     webProvider.value = res.provider || props.providerLabel
   } catch (e) {
-    webError.value = e.message
-    webResults.value = []
+    if (e && e.name === 'AbortError') {
+      webSearched.value = false
+      emit('notify', 'Web search cancelled.')
+    } else {
+      webError.value = e.message
+      webResults.value = []
+    }
   } finally {
+    clearSearchTimer()
+    searchAbort = null
     searchingWeb.value = false
   }
 }
 
 async function importResult(item) {
   importingUrl.value = item.url
+  importElapsed.value = 0
+  clearImportTimer()
+  importTimer = setInterval(() => {
+    importElapsed.value += 1
+  }, 1000)
   try {
     const res = await api.importURL(item.url)
     emit('imported', res)
   } catch (e) {
     emit('notify', `Import failed: ${e.message}`)
   } finally {
+    clearImportTimer()
     importingUrl.value = ''
   }
 }
@@ -133,7 +196,8 @@ async function importResult(item) {
           :disabled="searchingWeb || (!ingredients.length && !entryText.trim())"
           @click="searchInternet"
         >
-          {{ searchingWeb ? 'Searching...' : 'Search Internet' }}
+          <span v-if="searchingWeb" class="spinner sm" aria-hidden="true"></span>
+          <span>{{ searchingWeb ? `Searching (${searchElapsed}s)...` : 'Search Internet' }}</span>
         </button>
         <button v-if="ingredients.length || webResults.length" type="button" class="btn secondary small" @click="clearIngredients">
           Clear
@@ -204,11 +268,21 @@ async function importResult(item) {
     </div>
 
     <!-- Live internet results -->
-    <div v-if="searchingWeb" class="card" style="text-align:center; padding:1.8rem;">
-      <div class="badge warn" style="padding:0.45rem 0.85rem; border-radius:8px;">
-        Searching the web with {{ providerLabel }}...
+    <div v-if="searchingWeb" class="card loading-panel" role="status" aria-live="polite">
+      <div class="loading-header">
+        <div class="loading-title">
+          <span class="spinner" aria-hidden="true"></span>
+          <span>{{ searchPhase }}</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:0.5rem;">
+          <span class="badge warn" style="font-variant-numeric:tabular-nums;">{{ searchElapsed }}s elapsed</span>
+          <button type="button" class="btn secondary small" @click="cancelWebSearch">Cancel</button>
+        </div>
       </div>
-      <p class="muted" style="margin:0.65rem 0 0; font-size:0.86rem;">This usually takes 10–30 seconds.</p>
+      <div class="progress-bar" aria-hidden="true">
+        <div class="progress-bar-indeterminate"></div>
+      </div>
+      <p class="muted" style="margin:0; font-size:0.84rem;">Web recipe searches usually take 10 to 30 seconds depending on the model.</p>
     </div>
 
     <div v-else-if="webError" class="card" style="border-color:rgba(212,93,93,0.5);">
@@ -249,7 +323,8 @@ async function importResult(item) {
               :disabled="importingUrl !== ''"
               @click="importResult(item)"
             >
-              {{ importingUrl === item.url ? 'Importing...' : 'Import into Culina' }}
+              <span v-if="importingUrl === item.url" class="spinner sm" aria-hidden="true"></span>
+              <span>{{ importingUrl === item.url ? `Importing (${importElapsed}s)...` : 'Import into Culina' }}</span>
             </button>
             <a :href="item.url" target="_blank" rel="noopener" class="btn secondary small">
               Open Source &nearr;
