@@ -99,7 +99,7 @@ func TestParseJSONLDRecipeVariants(t *testing.T) {
 	if isRecipeType(42) {
 		t.Fatalf("expected false for non-string/slice @type")
 	}
-	if _, _, err := fetchBytes(context.Background(), "http://[::1", 1024); err == nil {
+	if _, _, _, err := fetchBytes(context.Background(), "http://[::1", 1024); err == nil {
 		t.Fatalf("expected fetchBytes URL error")
 	}
 }
@@ -135,6 +135,12 @@ func TestImportWebURLAndFallback(t *testing.T) {
 			_, _ = w.Write([]byte(`<html><script>bad()</script><body><p>Boil 2 carrots for 15 minutes.</p></body></html>`))
 		case "/empty":
 			_, _ = w.Write([]byte(`<html><script>only script</script></html>`))
+		case "/forbidden":
+			w.WriteHeader(http.StatusForbidden)
+		case "/servererr":
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/to-yt":
+			http.Redirect(w, r, "https://www.youtube.com/watch?v=redir1", http.StatusFound)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -162,13 +168,44 @@ func TestImportWebURLAndFallback(t *testing.T) {
 	if _, err := ImportWebURL(ctx, st, models.AppSettings{AgyPath: fakeAgy}, srvURL+"/empty"); err == nil {
 		t.Fatalf("expected empty text error")
 	}
-	if _, err := ImportWebURL(ctx, st, models.AppSettings{}, srvURL+"/404"); err == nil {
-		t.Fatalf("expected 404 error")
+	if _, err := ImportWebURL(ctx, st, models.AppSettings{}, srvURL+"/404"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected friendly 404 error, got %v", err)
+	}
+	if _, err := ImportWebURL(ctx, st, models.AppSettings{}, srvURL+"/forbidden"); err == nil || !strings.Contains(err.Error(), "Paste Text") {
+		t.Fatalf("expected friendly 403 error, got %v", err)
+	}
+	if _, err := ImportWebURL(ctx, st, models.AppSettings{}, srvURL+"/servererr"); err == nil || !strings.Contains(err.Error(), "HTTP 500") {
+		t.Fatalf("expected HTTP 500 error, got %v", err)
 	}
 	if _, err := ImportURL(ctx, st, models.AppSettings{}, "ftp://bad"); err == nil {
 		t.Fatalf("expected scheme error")
 	}
+
+	// Redirect to YouTube delegates to ImportYouTube (verify missing yt-dlp error).
+	origClient := http.DefaultClient
+	defer func() { http.DefaultClient = origClient }()
+	t.Setenv("PATH", t.TempDir())
+	http.DefaultClient = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Hostname() == "www.youtube.com" {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       http.NoBody,
+					Request:    req,
+				}, nil
+			}
+			return http.DefaultTransport.RoundTrip(req)
+		}),
+	}
+	if _, err := ImportWebURL(ctx, st, models.AppSettings{AgyPath: fakeAgy}, srvURL+"/to-yt"); err == nil || !strings.Contains(err.Error(), "yt-dlp not found") {
+		t.Fatalf("expected redirect to YouTube to hit ImportYouTube, got %v", err)
+	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestImportYouTube(t *testing.T) {
 	ctx := context.Background()

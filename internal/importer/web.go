@@ -62,29 +62,40 @@ func validateHTTPURL(rawURL string) (*url.URL, error) {
 	return u, nil
 }
 
-func fetchBytes(ctx context.Context, targetURL string, limit int64) ([]byte, string, error) {
+func fetchBytes(ctx context.Context, targetURL string, limit int64) ([]byte, string, string, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	finalURL := targetURL
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
+	}
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return nil, "", finalURL, fmt.Errorf("HTTP %d: recipe page not found at %s", resp.StatusCode, finalURL)
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return nil, "", finalURL, fmt.Errorf("HTTP 403: %s blocks automated fetching (open it in your browser and use Import -> Paste Text)", finalURL)
+	}
 	if resp.StatusCode >= 400 {
-		return nil, "", fmt.Errorf("HTTP %d fetching %s", resp.StatusCode, targetURL)
+		return nil, "", finalURL, fmt.Errorf("HTTP %d fetching %s", resp.StatusCode, finalURL)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
-		return nil, "", err
+		return nil, "", finalURL, err
 	}
-	return data, resp.Header.Get("Content-Type"), nil
+	return data, resp.Header.Get("Content-Type"), finalURL, nil
 }
 
 func downloadImageToStore(ctx context.Context, st *store.Store, slug, imgURL string) string {
@@ -92,7 +103,7 @@ func downloadImageToStore(ctx context.Context, st *store.Store, slug, imgURL str
 	if err != nil {
 		return ""
 	}
-	data, ct, err := fetchBytes(ctx, u.String(), 8<<20)
+	data, ct, _, err := fetchBytes(ctx, u.String(), 8<<20)
 	if err != nil || len(data) == 0 {
 		return ""
 	}
@@ -119,13 +130,16 @@ func downloadImageToStore(ctx context.Context, st *store.Store, slug, imgURL str
 
 // ImportWebURL scrapes JSON-LD schema.org/Recipe data, falling back to AI text extraction.
 func ImportWebURL(ctx context.Context, st *store.Store, cfg models.AppSettings, targetURL string) (models.ImportResult, error) {
-	body, _, err := fetchBytes(ctx, targetURL, maxWebBytes)
+	body, _, finalURL, err := fetchBytes(ctx, targetURL, maxWebBytes)
 	if err != nil {
 		return models.ImportResult{}, err
 	}
+	if finalU, perr := url.Parse(finalURL); perr == nil && IsYouTubeURL(finalU) {
+		return ImportYouTube(ctx, st, cfg, finalURL)
+	}
 	pageHTML := string(body)
 	if r, imgURL, ok := ParseJSONLDRecipe(pageHTML); ok {
-		r.SourceURL = targetURL
+		r.SourceURL = finalURL
 		r.SourceType = "web"
 		if imgURL != "" && st != nil {
 			r.ImagePath = downloadImageToStore(ctx, st, r.Name, imgURL)
@@ -143,11 +157,11 @@ func ImportWebURL(ctx context.Context, st *store.Store, cfg models.AppSettings, 
 	if len(plain) > 25000 {
 		plain = plain[:25000]
 	}
-	r, provider, err := ai.ExtractFromText(ctx, cfg, targetURL, plain)
+	r, provider, err := ai.ExtractFromText(ctx, cfg, finalURL, plain)
 	if err != nil {
 		return models.ImportResult{}, err
 	}
-	r.SourceURL = targetURL
+	r.SourceURL = finalURL
 	r.SourceType = "web"
 	return models.ImportResult{
 		Recipe:   r,

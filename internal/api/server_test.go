@@ -30,14 +30,14 @@ func doReq(h http.Handler, method, target string, body []byte) *httptest.Respons
 	return rec
 }
 
-func writeFakeAgy(t *testing.T) string {
+func writeFakeAgy(t *testing.T, foundURL string) string {
 	t.Helper()
 	dir := t.TempDir()
 	p := filepath.Join(dir, "agy")
 	script := `#!/bin/sh
 case "$*" in
-  *"Search the web"*)
-    printf '{"status":"SUCCESS","structured_output":{"results":[{"title":"Found Soup","url":"https://example.com/found","summary":"Tasty soup."}]}}'
+  *"Run 1 to 2 web searches"*|*"Search the web"*)
+    printf '{"status":"SUCCESS","structured_output":{"results":[{"title":"Found Soup","url":"` + foundURL + `","summary":"Tasty soup."}]}}'
     ;;
   *)
     printf '{"status":"SUCCESS","structured_output":{"name":"AI Recipe","servings":4,"ingredients":[{"raw_text":"1 egg","item":"egg"}],"steps":[{"instruction":"Cook."}]}}'
@@ -57,7 +57,13 @@ func TestAPIAllEndpoints(t *testing.T) {
 	}
 	defer func() { _ = st.Close() }()
 
-	fakeAgy := writeFakeAgy(t)
+	foundSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<script type="application/ld+json">{"@type":"Recipe","name":"Found Soup"}</script>`))
+	}))
+	defer foundSrv.Close()
+
+	fakeAgy := writeFakeAgy(t, foundSrv.URL+"/found")
 	_ = st.SaveSettings(models.AppSettings{AgyPath: fakeAgy, AIProvider: "agy"})
 
 	spaFS := fstest.MapFS{

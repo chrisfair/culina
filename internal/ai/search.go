@@ -11,11 +11,25 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"culina/internal/models"
 )
+
+var (
+	youtubeOEmbedBase = "https://www.youtube.com/oembed"
+	webVerifyClient   = &http.Client{Timeout: 8 * time.Second}
+	reTrailingCite    = regexp.MustCompile(`(\[\d+\]|[\)\.,;])+$`)
+)
+
+func isYouTubeHost(host string) bool {
+	h := strings.ToLower(strings.TrimPrefix(host, "www."))
+	h = strings.TrimPrefix(h, "m.")
+	return h == "youtube.com" || h == "youtu.be" || h == "youtube-nocookie.com"
+}
 
 const webSearchJSONSchema = `{
   "type": "object",
@@ -64,33 +78,42 @@ func SearchWebByIngredients(ctx context.Context, cfg models.AppSettings, req mod
 	if limit > 10 {
 		limit = 10
 	}
-
-	prompt := buildIngredientSearchPrompt(cleanIngs, req, limit)
-
-	if cfg.AIProvider == "gemini_api" && strings.TrimSpace(cfg.GeminiAPIKey) != "" {
-		res, err := callGeminiWebSearch(ctx, cfg, prompt)
-		if err != nil {
-			return models.WebSearchResponse{}, err
-		}
-		return models.WebSearchResponse{
-			Results:  sanitizeWebResults(res, limit),
-			Provider: "Gemini API + Google Search (" + cfg.GeminiModel + ")",
-		}, nil
+	fetchLimit := limit + 4
+	if fetchLimit > 10 {
+		fetchLimit = 10
 	}
 
-	res, err := callAgyWebSearch(ctx, cfg, prompt)
+	prompt := buildIngredientSearchPrompt(cleanIngs, req, fetchLimit)
+
+	var (
+		raw      []models.WebRecipeResult
+		provider string
+		err      error
+	)
+	if cfg.AIProvider == "gemini_api" && strings.TrimSpace(cfg.GeminiAPIKey) != "" {
+		raw, err = callGeminiWebSearch(ctx, cfg, prompt)
+		provider = "Gemini API + Google Search (" + cfg.GeminiModel + ")"
+	} else {
+		raw, err = callAgyWebSearch(ctx, cfg, prompt)
+		provider = "Antigravity CLI (agy)"
+	}
 	if err != nil {
 		return models.WebSearchResponse{}, err
 	}
+	candidates := sanitizeWebResults(raw, fetchLimit)
+	verified := verifyWebResults(ctx, candidates, limit)
+	if len(candidates) > 0 && len(verified) == 0 {
+		return models.WebSearchResponse{}, errors.New("found candidate recipes, but none were reachable for direct import (dead links or bot-blocked sites); try different ingredients or enable YouTube videos")
+	}
 	return models.WebSearchResponse{
-		Results:  sanitizeWebResults(res, limit),
-		Provider: "Antigravity CLI (agy)",
+		Results:  verified,
+		Provider: provider,
 	}, nil
 }
 
 func buildIngredientSearchPrompt(ings []string, req models.IngredientSearchRequest, limit int) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Search the web for %d real, publicly accessible recipes that prominently use these on-hand ingredients: %s.\n", limit, strings.Join(ings, ", "))
+	fmt.Fprintf(&b, "Run 1 to 2 web searches and return up to %d distinct, real, publicly accessible recipes that prominently use these on-hand ingredients: %s.\n", limit, strings.Join(ings, ", "))
 	if style := strings.TrimSpace(req.Style); style != "" {
 		fmt.Fprintf(&b, "- Preferred style or meal type: %s.\n", style)
 	}
@@ -101,13 +124,14 @@ func buildIngredientSearchPrompt(ings []string, req models.IngredientSearchReque
 		b.WriteString("- Prioritize recipes that need only basic pantry staples (salt, pepper, oil, water, basic seasonings) in addition to the listed ingredients.\n")
 	}
 	if req.IncludeYouTube {
-		b.WriteString("- Mix reputable non-paywalled recipe websites with 1-2 relevant YouTube cooking videos if good matches exist.\n")
+		b.WriteString("- Prefer public, non-paywalled recipe websites with recipe cards alongside 1-2 relevant YouTube cooking videos if good matches exist.\n")
 	} else {
-		b.WriteString("- Return only non-paywalled written recipe websites (no YouTube videos).\n")
+		b.WriteString("- Return only public, non-paywalled written recipe websites with recipe cards (no YouTube videos).\n")
 	}
 	b.WriteString(`Rules:
 - Use only web search. Do not run shell commands or read/write local files.
-- Only return real URLs found in web search results; never invent URLs.
+- Return ONLY exact URLs that appeared verbatim in web search results, including exact https://vertexaisearch.cloud.google.com/grounding-api-redirect/... citation URLs (Culina resolves redirect URLs automatically).
+- Never guess, shorten, or invent a recipe URL slug from memory or from a recipe title.
 - For each result, fill title, url, source_name, is_youtube, summary (1-2 short sentences), estimated_time (if known), matched_ingredients (which of the user's ingredients it uses), and extra_ingredients (key additional items needed).`)
 	return b.String()
 }
@@ -270,7 +294,7 @@ func sanitizeWebResults(in []models.WebRecipeResult, limit int) []models.WebReci
 	out := make([]models.WebRecipeResult, 0, len(in))
 	for _, r := range in {
 		title := strings.TrimSpace(r.Title)
-		rawURL := strings.TrimSpace(r.URL)
+		rawURL := reTrailingCite.ReplaceAllString(strings.TrimSpace(r.URL), "")
 		if title == "" || rawURL == "" {
 			continue
 		}
@@ -286,7 +310,7 @@ func sanitizeWebResults(in []models.WebRecipeResult, limit int) []models.WebReci
 
 		host := strings.ToLower(strings.TrimPrefix(u.Hostname(), "www."))
 		host = strings.TrimPrefix(host, "m.")
-		isYT := host == "youtube.com" || host == "youtu.be" || host == "youtube-nocookie.com"
+		isYT := isYouTubeHost(host)
 		source := strings.TrimSpace(r.SourceName)
 		if source == "" {
 			source = host
@@ -313,4 +337,155 @@ func sanitizeWebResults(in []models.WebRecipeResult, limit int) []models.WebReci
 		}
 	}
 	return out
+}
+
+type probedResult struct {
+	result   models.WebRecipeResult
+	priority int
+	ok       bool
+}
+
+func verifyWebResults(ctx context.Context, candidates []models.WebRecipeResult, limit int) []models.WebRecipeResult {
+	if len(candidates) == 0 {
+		return []models.WebRecipeResult{}
+	}
+	probed := make([]probedResult, len(candidates))
+	sem := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	for i, c := range candidates {
+		wg.Add(1)
+		go func(idx int, item models.WebRecipeResult) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			r, prio, ok := probeWebResult(ctx, item)
+			probed[idx] = probedResult{result: r, priority: prio, ok: ok}
+		}(i, c)
+	}
+	wg.Wait()
+
+	out := make([]models.WebRecipeResult, 0, len(candidates))
+	seen := map[string]bool{}
+	for _, wantPrio := range []int{2, 1} {
+		for _, p := range probed {
+			if !p.ok || p.priority != wantPrio {
+				continue
+			}
+			if seen[p.result.URL] {
+				continue
+			}
+			seen[p.result.URL] = true
+			out = append(out, p.result)
+			if limit > 0 && len(out) >= limit {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+func probeWebResult(ctx context.Context, r models.WebRecipeResult) (models.WebRecipeResult, int, bool) {
+	u, err := url.Parse(r.URL)
+	if err != nil {
+		return r, 0, false
+	}
+	if isYouTubeHost(u.Hostname()) {
+		if !verifyYouTubeURL(ctx, u.String()) {
+			return r, 0, false
+		}
+		r.IsYouTube = true
+		lowerSrc := strings.ToLower(r.SourceName)
+		if r.SourceName == "" || strings.Contains(lowerSrc, "vertexaisearch") || strings.Contains(lowerSrc, "google.com") {
+			r.SourceName = "youtube.com"
+		}
+		return r, 2, true
+	}
+
+	client := *webVerifyClient
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if isYouTubeHost(req.URL.Hostname()) {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return r, 0, false
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return r, 0, false
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		loc := strings.TrimSpace(resp.Header.Get("Location"))
+		if loc == "" {
+			return r, 0, false
+		}
+		nextU, err := resp.Request.URL.Parse(loc)
+		if err != nil || !isYouTubeHost(nextU.Hostname()) {
+			return r, 0, false
+		}
+		nextURL := nextU.String()
+		if !verifyYouTubeURL(ctx, nextURL) {
+			return r, 0, false
+		}
+		r.URL = nextURL
+		r.IsYouTube = true
+		r.SourceName = "youtube.com"
+		return r, 2, true
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return r, 0, false
+	}
+	if resp.Header.Get("cf-mitigated") != "" {
+		return r, 0, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil {
+		return r, 0, false
+	}
+	lowerBody := strings.ToLower(string(body))
+	if strings.Contains(lowerBody, "<title>just a moment") || strings.Contains(lowerBody, "cf-browser-verification") {
+		return r, 0, false
+	}
+
+	r.URL = resp.Request.URL.String()
+	host := strings.ToLower(strings.TrimPrefix(resp.Request.URL.Hostname(), "www."))
+	host = strings.TrimPrefix(host, "m.")
+	r.IsYouTube = isYouTubeHost(host)
+	lowerSrc := strings.ToLower(r.SourceName)
+	if r.SourceName == "" || strings.Contains(lowerSrc, "vertexaisearch") || strings.Contains(lowerSrc, "google.com") {
+		r.SourceName = host
+	}
+	prio := 1
+	if strings.Contains(lowerBody, "application/ld+json") && strings.Contains(lowerBody, "recipe") {
+		prio = 2
+	}
+	return r, prio, true
+}
+
+func verifyYouTubeURL(ctx context.Context, ytURL string) bool {
+	endpoint := youtubeOEmbedBase + "?url=" + url.QueryEscape(ytURL) + "&format=json"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := webVerifyClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }

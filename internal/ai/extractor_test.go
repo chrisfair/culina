@@ -220,8 +220,56 @@ func TestSearchWebByIngredients(t *testing.T) {
 		t.Fatalf("expected empty ingredients error")
 	}
 
+	verifySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/chicken":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<script type="application/ld+json">{"@type":"Recipe","name":"Skillet Chicken"}</script>`))
+		case "/plain":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><body><p>Simple skillet chicken recipe.</p></body></html>`))
+		case "/redirect-ok":
+			http.Redirect(w, r, "/chicken", http.StatusFound)
+		case "/redirect-yt":
+			http.Redirect(w, r, "https://www.youtube.com/watch?v=okvid", http.StatusFound)
+		case "/redirect-badyt":
+			http.Redirect(w, r, "https://www.youtube.com/watch?v=badvid", http.StatusFound)
+		case "/redirect-empty":
+			w.WriteHeader(http.StatusFound)
+		case "/blocked":
+			w.Header().Set("cf-mitigated", "challenge")
+			w.WriteHeader(http.StatusForbidden)
+		case "/cf-body":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><title>Just a moment...</title></html>`))
+		case "/oembed":
+			if strings.Contains(r.URL.Query().Get("url"), "okvid") {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"title":"YT Ok"}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer verifySrv.Close()
+
+	origOEmbed := youtubeOEmbedBase
+	youtubeOEmbedBase = verifySrv.URL + "/oembed"
+	defer func() { youtubeOEmbedBase = origOEmbed }()
+
 	dir := t.TempDir()
-	okAgy := writeFakeScript(t, dir, "agy", `printf '{"status":"SUCCESS","structured_output":{"results":[{"title":"Skillet Chicken","url":"https://example.com/chicken","summary":"Simple dinner."}]}}'`)
+	okAgy := writeFakeScript(t, dir, "agy", `printf '{"status":"SUCCESS","structured_output":{"results":[
+		{"title":"Dead Link","url":"`+verifySrv.URL+`/missing","summary":"404"},
+		{"title":"Blocked Site","url":"`+verifySrv.URL+`/blocked","summary":"403"},
+		{"title":"CF Challenge","url":"`+verifySrv.URL+`/cf-body","summary":"cf"},
+		{"title":"Plain Chicken","url":"`+verifySrv.URL+`/plain","summary":"plain html"},
+		{"title":"Skillet Chicken","url":"`+verifySrv.URL+`/chicken[1]","summary":"Simple dinner."},
+		{"title":"Redirect Chicken","url":"`+verifySrv.URL+`/redirect-ok","summary":"deduped"},
+		{"title":"Redirect YT","url":"`+verifySrv.URL+`/redirect-yt","summary":"video","source_name":"vertexaisearch.cloud.google.com"}
+	]}}'`)
+	allDeadAgy := writeFakeScript(t, dir, "agy-dead", `printf '{"status":"SUCCESS","structured_output":{"results":[{"title":"Dead","url":"`+verifySrv.URL+`/missing","summary":"gone"}]}}'`)
 	authAgy := writeFakeScript(t, dir, "agy-auth", `echo "auth required" >&2; exit 1`)
 	failAgy := writeFakeScript(t, dir, "agy-fail", `exit 1`)
 
@@ -233,8 +281,24 @@ func TestSearchWebByIngredients(t *testing.T) {
 		IncludeYouTube: true,
 		Limit:          99,
 	})
-	if err != nil || len(res.Results) != 1 || res.Results[0].Title != "Skillet Chicken" {
-		t.Fatalf("SearchWebByIngredients agy: %+v err=%v", res, err)
+	if err != nil {
+		t.Fatalf("SearchWebByIngredients agy err: %v", err)
+	}
+	if len(res.Results) != 3 {
+		t.Fatalf("expected 3 verified unique results, got %d: %+v", len(res.Results), res.Results)
+	}
+	// JSON-LD and verified YouTube should rank ahead of plain HTML.
+	if res.Results[0].Title != "Skillet Chicken" || res.Results[0].URL != verifySrv.URL+"/chicken" {
+		t.Fatalf("expected Skillet Chicken first with citation stripped, got %+v", res.Results[0])
+	}
+	if !res.Results[1].IsYouTube || res.Results[1].SourceName != "youtube.com" || res.Results[1].URL != "https://www.youtube.com/watch?v=okvid" {
+		t.Fatalf("expected resolved YouTube second, got %+v", res.Results[1])
+	}
+	if res.Results[2].Title != "Plain Chicken" {
+		t.Fatalf("expected Plain Chicken third, got %+v", res.Results[2])
+	}
+	if _, err := SearchWebByIngredients(ctx, models.AppSettings{AgyPath: allDeadAgy}, models.IngredientSearchRequest{Ingredients: []string{"chicken"}}); err == nil || !strings.Contains(err.Error(), "none were reachable") {
+		t.Fatalf("expected unreachable error when all candidates fail, got %v", err)
 	}
 	if _, err := SearchWebByIngredients(ctx, models.AppSettings{AgyPath: authAgy}, models.IngredientSearchRequest{Ingredients: []string{"egg"}}); err == nil {
 		t.Fatalf("expected auth error")
@@ -250,6 +314,47 @@ func TestSearchWebByIngredients(t *testing.T) {
 	if _, err := SearchWebByIngredients(ctx, models.AppSettings{}, models.IngredientSearchRequest{Ingredients: []string{"egg"}}); err == nil {
 		t.Fatalf("expected missing agy error")
 	}
+
+	// Direct YouTube verification (valid and invalid).
+	if !verifyYouTubeURL(ctx, "https://www.youtube.com/watch?v=okvid") {
+		t.Fatalf("expected okvid valid")
+	}
+	if verifyYouTubeURL(ctx, "https://www.youtube.com/watch?v=badvid") {
+		t.Fatalf("expected badvid invalid")
+	}
+	if _, _, ok := probeWebResult(ctx, models.WebRecipeResult{URL: "https://www.youtube.com/watch?v=badvid"}); ok {
+		t.Fatalf("expected dead youtube video rejected")
+	}
+	if r, prio, ok := probeWebResult(ctx, models.WebRecipeResult{URL: "https://www.youtube.com/watch?v=okvid", SourceName: "vertexaisearch.cloud.google.com"}); !ok || prio != 2 || r.SourceName != "youtube.com" {
+		t.Fatalf("expected direct valid youtube result normalized, got %+v prio=%d ok=%v", r, prio, ok)
+	}
+	if got := verifyWebResults(ctx, nil, 6); len(got) != 0 {
+		t.Fatalf("expected empty verifyWebResults for nil input")
+	}
+	if got := verifyWebResults(ctx, []models.WebRecipeResult{{URL: verifySrv.URL + "/chicken"}, {URL: verifySrv.URL + "/plain"}}, 1); len(got) != 1 {
+		t.Fatalf("expected limit 1 from verifyWebResults, got %d", len(got))
+	}
+	if _, _, ok := probeWebResult(ctx, models.WebRecipeResult{URL: "http://[::1"}); ok {
+		t.Fatalf("expected invalid URL rejected")
+	}
+	if _, _, ok := probeWebResult(ctx, models.WebRecipeResult{URL: "http://127.0.0.1:1"}); ok {
+		t.Fatalf("expected unreachable URL rejected")
+	}
+	if _, _, ok := probeWebResult(ctx, models.WebRecipeResult{URL: verifySrv.URL + "/redirect-empty"}); ok {
+		t.Fatalf("expected empty redirect location rejected")
+	}
+	if _, _, ok := probeWebResult(ctx, models.WebRecipeResult{URL: verifySrv.URL + "/redirect-badyt"}); ok {
+		t.Fatalf("expected redirect to dead youtube rejected")
+	}
+	youtubeOEmbedBase = "http://[::1"
+	if verifyYouTubeURL(ctx, "https://www.youtube.com/watch?v=okvid") {
+		t.Fatalf("expected invalid oembed endpoint false")
+	}
+	youtubeOEmbedBase = "http://127.0.0.1:1"
+	if verifyYouTubeURL(ctx, "https://www.youtube.com/watch?v=okvid") {
+		t.Fatalf("expected unreachable oembed endpoint false")
+	}
+	youtubeOEmbedBase = verifySrv.URL + "/oembed"
 
 	// parseAgyWebSearchOutput edge cases.
 	if _, err := parseAgyWebSearchOutput(nil); err == nil {
@@ -272,7 +377,7 @@ func TestSearchWebByIngredients(t *testing.T) {
 	origBase := geminiEndpointBase
 	defer func() { geminiEndpointBase = origBase }()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"results\":[{\"title\":\"Web Chicken\",\"url\":\"https://example.com/web\",\"summary\":\"Good meal.\"}]}"}]}}]}`))
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"results\":[{\"title\":\"Web Chicken\",\"url\":\"` + verifySrv.URL + `/chicken\",\"summary\":\"Good meal.\"}]}"}]}}]}`))
 	}))
 	defer ts.Close()
 	geminiEndpointBase = ts.URL
